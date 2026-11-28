@@ -42,11 +42,21 @@ document all arguments and outputs.
   Inputs get colours and markers from `kInputColors`/`kInputMarkerStyles`
   (8 entries, then they repeat).
 - ROOT trees written by MakeMilleFiles (all Float_t, lengths in mm):
-  - `ntp`, one row per cluster of a track: `layer`, `stave`, `chip`,
-    `residualX` (local r-phi), `residualY` (local z), plus `residual_vertexX/Y`,
-    `track_pt`, `track_crossing` and optionally `clusphi`.
-  - `track_ntp`, one row per track: `residual_vertexX/Y` (= -DCA_xy / -DCA_z),
-    `track_phi`, `track_pt`.
+  - `ntp`, one row per cluster of a track, cluster quantities only: `layer`,
+    `stave`, `chip`, `residualX` (local r-phi), `residualY` (local z),
+    `xglob/yglob/zglob` (cm), `errY`, optionally `clusphi`, and the keys
+    `event`, `track_id`.
+  - `track_ntp`, one row per track (only with the event vertex):
+    `residual_vertexX/Y` (= -DCA_xy / -DCA_z), `track_phi`, `track_eta`,
+    `track_pt`, `track_crossing`, `vertex_id`, `event_x/y/zvtx`,
+    `n_tracks_vtx`, `track_used_for_vtx`, and the keys `event`, `track_id`.
+  - Track quantities of an ntp row come from the track_ntp row of the same
+    file with the same (event, track_id). `event` is a per-job counter, so a
+    decreasing event (or a track_id repeated within an event) starts a new
+    segment of an hadd-merged file; the key is (segment, event, track_id).
+    plot_fits_overlaid_dcadistsfromstavechips.C and solveDcaZAlignment.C use
+    the same segment rule. Ntuples with the track columns also on ntp still
+    work; those extra ntp columns are ignored.
 
 ## Data flow between macros
 

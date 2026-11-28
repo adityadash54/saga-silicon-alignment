@@ -3,6 +3,7 @@
 #include <TChain.h>
 #include <TColor.h>
 #include <TF1.h>
+#include <TFile.h>
 #include <TGraphErrors.h>
 #include <TH1D.h>
 #include <TLegend.h>
@@ -14,6 +15,7 @@
 #include <TStyle.h>
 #include <TSystem.h>
 #include <TPad.h>
+#include <TTree.h>
 #include <TTreeReader.h>
 #include <TTreeReaderValue.h>
 
@@ -29,6 +31,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <tuple>
 #include <vector>
 
 // Track-to-vertex residuals per MVTX chip and INTT sensor: every ntp row
@@ -38,7 +41,9 @@
 // plot_fits_overlaid_stavechip.C (same inputs, fits, plot layout and CSV
 // columns); the DCA is the one MakeMilleFiles stores in track_ntp
 // (residual_vertexX/Y = -DCA_xy/-DCA_z in mm, computed with the vertex of the
-// track's own crossing), copied onto every ntp row of the track. Writes
+// track's own crossing). ntp holds only cluster quantities; the DCA, pT and
+// crossing of each ntp row come from the track_ntp row of the same file with
+// the same (event, track_id). Writes
 //   - one CSV table per input file list (writeToCsv);
 //   - a PDF (plus PNGs with savePngs) with two summary pages per layer (Gaussian mu and
 //     sigma of every chip versus its stave-chip ID and versus its cluster
@@ -172,8 +177,27 @@ namespace
     long nonFiniteDca = 0;
     long failedPt = 0;
     long unknownCrossing = 0;
+    // ntp rows whose (event, track_id) has no track_ntp row in the same file
+    long noTrackRow = 0;
     long filled = 0;
+    // A file of the chain has no usable track_ntp; the counts are incomplete.
+    bool trackNtpError = false;
   };
+
+  // Track quantities of one track_ntp row, used for every ntp row (cluster)
+  // of the same track.
+  struct TrackRow
+  {
+    float minusDcaXy = 0;
+    float minusDcaZ = 0;
+    float pt = 0;
+    float crossing = 0;
+  };
+
+  // (segment, event, track_id). event is a per-job counter of
+  // MakeMilleFiles, so a file merged from several jobs restarts it; each
+  // restart starts a new segment (as in solveDcaZAlignment.C).
+  using TrackKey = std::tuple<int, long, long>;
 
   // ---------------------------------------------------------------------------
   // Inputs
@@ -343,13 +367,12 @@ namespace
     return true;
   }
 
-  // The track columns of ntp exist only in files written by MakeMilleFiles
-  // with the per-cluster track columns (event:track_id:track_crossing:...).
+  // event and track_id, the keys to track_ntp, exist only in files written
+  // by a MakeMilleFiles that writes them to ntp.
   bool has_required_branches(TChain* chain)
   {
     const std::vector<std::string> requiredBranches = {
-      "layer", "stave", "chip", "residual_vertexX", "residual_vertexY",
-      "residualY", "track_pt", "track_crossing"};
+      "layer", "stave", "chip", "residualY", "event", "track_id"};
 
     chain->LoadTree(0);
     for(const auto& branch : requiredBranches)
@@ -358,10 +381,84 @@ namespace
       {
         std::cerr << "ERROR: required branch '" << branch
                   << "' is missing from tree ntp; regenerate the ntuples "
-                     "with a MakeMilleFiles that writes the track columns "
+                     "with a MakeMilleFiles that writes event and track_id "
                      "to ntp." << std::endl;
         return false;
       }
+    }
+
+    return true;
+  }
+
+  bool has_required_track_branches(TTree* tree)
+  {
+    const std::vector<std::string> requiredBranches = {
+      "event", "track_id", "residual_vertexX", "residual_vertexY",
+      "track_pt", "track_crossing"};
+
+    for(const auto& branch : requiredBranches)
+    {
+      if(!tree->GetBranch(branch.c_str()))
+      {
+        std::cerr << "ERROR: required branch '" << branch
+                  << "' is missing from tree track_ntp; regenerate the "
+                     "ntuples with a MakeMilleFiles that writes event, "
+                     "track_id and track_crossing to track_ntp." << std::endl;
+        return false;
+      }
+    }
+
+    return true;
+  }
+
+  // track_ntp rows of one file (one per track, in the same track order as
+  // ntp) -> track quantities, keyed by (segment, event, track_id). A new
+  // segment starts when event decreases or a track_id repeats within an
+  // event. Returns false if track_ntp or one of its branches is missing.
+  bool read_track_rows(TFile* file, std::map<TrackKey, TrackRow>& rows)
+  {
+    rows.clear();
+    TTree* tree =
+      file ? dynamic_cast<TTree*>(file->Get("track_ntp")) : nullptr;
+    if(!tree)
+    {
+      std::cerr << "ERROR: no track_ntp in "
+                << (file ? file->GetName() : "(no file)") << std::endl;
+      return false;
+    }
+    if(!has_required_track_branches(tree))
+    {
+      return false;
+    }
+
+    TTreeReader reader(tree);
+    TTreeReaderValue<Float_t> event(reader, "event");
+    TTreeReaderValue<Float_t> trackId(reader, "track_id");
+    TTreeReaderValue<Float_t> transverse(reader, "residual_vertexX");
+    TTreeReaderValue<Float_t> longitudinal(reader, "residual_vertexY");
+    TTreeReaderValue<Float_t> pt(reader, "track_pt");
+    TTreeReaderValue<Float_t> crossing(reader, "track_crossing");
+
+    int segment = 0;
+    long previousEvent = -1;
+    std::set<long> idsInEvent;
+    while(reader.Next())
+    {
+      const long eventNumber = std::lround(*event);
+      const long id = std::lround(*trackId);
+      if(eventNumber < previousEvent ||
+         (eventNumber == previousEvent && idsInEvent.count(id)))
+      {
+        ++segment;
+      }
+      if(eventNumber != previousEvent || idsInEvent.count(id))
+      {
+        idsInEvent.clear();
+      }
+      previousEvent = eventNumber;
+      idsInEvent.insert(id);
+      rows[TrackKey(segment, eventNumber, id)] =
+        TrackRow{*transverse, *longitudinal, *pt, *crossing};
     }
 
     return true;
@@ -541,6 +638,10 @@ namespace
   // cluster phi (clusphi) of every filled row is added to its chip's
   // circular-mean sums; a missing clusphi branch must not be read, since
   // TTreeReader stops at a reader value without branch.
+  // The track quantities (-DCA, pT, crossing) of a row come from the
+  // track_ntp row of the same file with the same (segment, event, track_id);
+  // the ntp segment follows the rule of read_track_rows, applied per track
+  // (consecutive rows with the same track_id are one track).
   SelectionCounts fill_dca_histograms(
     TChain* ntp,
     int inputIndex,
@@ -555,11 +656,9 @@ namespace
     TTreeReaderValue<Float_t> layerValue(reader, "layer");
     TTreeReaderValue<Float_t> staveValue(reader, "stave");
     TTreeReaderValue<Float_t> chipValue(reader, "chip");
-    TTreeReaderValue<Float_t> transverseValue(reader, "residual_vertexX");
-    TTreeReaderValue<Float_t> longitudinalValue(reader, "residual_vertexY");
     TTreeReaderValue<Float_t> residualZValue(reader, "residualY");
-    TTreeReaderValue<Float_t> ptValue(reader, "track_pt");
-    TTreeReaderValue<Float_t> crossingValue(reader, "track_crossing");
+    TTreeReaderValue<Float_t> eventValue(reader, "event");
+    TTreeReaderValue<Float_t> trackIdValue(reader, "track_id");
     std::unique_ptr<TTreeReaderValue<Float_t>> clusterPhiValue;
     if(hasClusterPhi)
     {
@@ -567,8 +666,59 @@ namespace
         std::make_unique<TTreeReaderValue<Float_t>>(reader, "clusphi");
     }
 
+    std::map<TrackKey, TrackRow> trackRows;
+    int treeNumber = -1;
+    int segment = 0;
+    long currentEvent = -1;
+    long currentTrackId = -1;
+    bool haveTrack = false;
+    std::set<long> finishedIds;
+    const TrackRow* track = nullptr;
+
     while(reader.Next())
     {
+      // New file of the chain: its own track_ntp and segment count.
+      if(ntp->GetTreeNumber() != treeNumber)
+      {
+        treeNumber = ntp->GetTreeNumber();
+        if(!read_track_rows(ntp->GetFile(), trackRows))
+        {
+          counts.trackNtpError = true;
+          return counts;
+        }
+        segment = 0;
+        currentEvent = -1;
+        haveTrack = false;
+        finishedIds.clear();
+        track = nullptr;
+      }
+
+      const long eventNumber = std::lround(*eventValue);
+      const long id = std::lround(*trackIdValue);
+      const bool newTrack = !haveTrack || currentTrackId != id;
+      if(eventNumber != currentEvent || (newTrack && finishedIds.count(id)))
+      {
+        if(currentEvent >= 0 && eventNumber <= currentEvent)
+        {
+          ++segment;
+        }
+        currentEvent = eventNumber;
+        finishedIds.clear();
+        haveTrack = false;
+      }
+      if(!haveTrack || currentTrackId != id)
+      {
+        if(haveTrack)
+        {
+          finishedIds.insert(currentTrackId);
+        }
+        currentTrackId = id;
+        haveTrack = true;
+        const auto found =
+          trackRows.find(TrackKey(segment, eventNumber, id));
+        track = found == trackRows.end() ? nullptr : &found->second;
+      }
+
       ++counts.rows;
       int layer = -1;
       int stave = -1;
@@ -587,19 +737,25 @@ namespace
         ++counts.notSilicon;
         continue;
       }
-      if(!std::isfinite(*transverseValue) ||
-         !std::isfinite(*longitudinalValue))
+      if(!track)
+      {
+        ++counts.noTrackRow;
+        continue;
+      }
+      if(!std::isfinite(track->minusDcaXy) ||
+         !std::isfinite(track->minusDcaZ))
       {
         ++counts.nonFiniteDca;
         continue;
       }
-      if(!(*ptValue >= minimumPtGeV))
+      if(!(track->pt >= minimumPtGeV))
       {
         ++counts.failedPt;
         continue;
       }
       if(excludeUnknownCrossing &&
-         (!std::isfinite(*crossingValue) || *crossingValue == kUnknownCrossing))
+         (!std::isfinite(track->crossing) ||
+          track->crossing == kUnknownCrossing))
       {
         ++counts.unknownCrossing;
         continue;
@@ -614,9 +770,10 @@ namespace
             *config, layer, stave, numberOfInputs)).first;
       }
 
-      iterator->second.histograms[0][inputIndex][chip]->Fill(*transverseValue);
+      iterator->second.histograms[0][inputIndex][chip]->Fill(
+        track->minusDcaXy);
       iterator->second.histograms[1][inputIndex][chip]->Fill(
-        *longitudinalValue);
+        track->minusDcaZ);
       if(!iterator->second.residualZHistograms.empty() &&
          std::isfinite(*residualZValue))
       {
@@ -2581,11 +2738,12 @@ namespace
 //
 // Inputs: comma-separated file lists with optional legend labels, e.g.
 //   "ntuple_list1.txt:Iter0,ntuple_list2.txt:Iter1"
-// Each file list must contain one ROOT filename per line. The ntp tree must
-// have the per-cluster track columns written by MakeMilleFiles
-// (residual_vertexX/Y = -DCA_xy/-DCA_z in mm, track_pt, track_crossing);
-// residual_vertexX/Y are NaN (and the rows skipped) when MakeMilleFiles ran
-// without the event vertex. The cluster phi (clusphi) is optional.
+// Each file list must contain one ROOT filename per line. Every file needs
+// ntp (layer, stave, chip, residualY, event, track_id) and track_ntp
+// (event, track_id, residual_vertexX/Y = -DCA_xy/-DCA_z in mm, track_pt,
+// track_crossing); each ntp row is matched to the track_ntp row of the same
+// file with the same (event, track_id). MakeMilleFiles writes track_ntp only
+// with the event vertex. The cluster phi (clusphi) is optional.
 //
 // Selection: both -DCA components finite, track pT >= minimumPtGeV and, with
 //   excludeUnknownCrossing, track_crossing != SHRT_MAX (tracks without a
@@ -2729,10 +2887,16 @@ void plot_fits_overlaid_dcadistsfromstavechips(
     const SelectionCounts counts = fill_dca_histograms(
       &ntp, input, numberOfInputs, minimumPtGeV, excludeUnknownCrossing,
       hasClusterPhi, histogramMap);
+    if(counts.trackNtpError)
+    {
+      delete_all_histograms(histogramMap);
+      return;
+    }
     totalFilled += counts.filled;
     std::cout << inputs[input].label << ": " << counts.rows
               << " ntp rows, " << counts.notSilicon
-              << " not MVTX/INTT, " << counts.nonFiniteDca
+              << " not MVTX/INTT, " << counts.noTrackRow
+              << " without track_ntp row, " << counts.nonFiniteDca
               << " without finite -DCA, " << counts.failedPt
               << " below pT " << minimumPtGeV << " GeV/c, "
               << counts.unknownCrossing << " with unknown crossing, "

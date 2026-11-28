@@ -14,8 +14,10 @@
 
 // Closure test of macros/solveDcaZAlignment.C. make_synthetic_track_ntp writes
 // a ROOT file with the ntp/track_ntp columns the solver reads (MakeMilleFiles
-// format, one ntp row per cluster) for straight s-z tracks from vertices
-// through the three MVTX layers, with per-chip z offsets injected, and a CSV
+// format: cluster-only ntp, one row per cluster, and one track_ntp row per
+// track with the track quantities, joined on (event, track_id)) for straight
+// s-z tracks from vertices through the three MVTX layers, with per-chip z
+// offsets injected, and a CSV
 // with the dz the solver should return. checkDzClosure compares a solution
 // with it.
 //
@@ -28,7 +30,7 @@
 //     smearing; one INTT row per track (must be ignored);
 //   - "reco" vertex z = mean z0 of straight-line fits of its tracks, and
 //     residual_vertexY = vertex z - track z0; event_x/yvtx smeared by 30 um;
-//     n_tracks_vtx = tracks in that mean, track_in_vtx = 1 for them;
+//     n_tracks_vtx = tracks in that mean, track_used_for_vtx = 1 for them;
 //   - nJobs blocks of events numbered from 1 each (an hadd-merged file).
 // Injection: a chip really at geometry + m_c gives zglob = z_true - m_c and
 // the solver should return dz = +m_c. Modes:
@@ -234,10 +236,10 @@ void make_synthetic_track_ntp(
   const std::string base = std::string(outputDirectory) + "/synth_tracks_" + mode;
   TFile file((base + ".root").c_str(), "RECREATE");
   TNtuple ntp("ntp", "synthetic MakeMilleFiles clusters",
-              "layer:stave:chip:xglob:yglob:zglob:errY:event:track_id:"
-              "track_crossing:vertex_id:residual_vertexY:track_eta:track_pt");
+              "layer:stave:chip:xglob:yglob:zglob:errY:event:track_id");
   TNtuple trackNtp("track_ntp", "synthetic MakeMilleFiles tracks",
-                   "event:track_id:event_xvtx:event_yvtx:event_zvtx:n_tracks_vtx:track_in_vtx");
+                   "event:track_id:event_xvtx:event_yvtx:event_zvtx:n_tracks_vtx:track_used_for_vtx:"
+                   "track_crossing:vertex_id:residual_vertexY:track_eta:track_pt");
 
   struct Hit
   {
@@ -361,14 +363,13 @@ void make_synthetic_track_ntp(
           for(const Hit& hit : track.hits)
           {
             ntp.Fill(hit.layer, hit.stave, hit.chip, hit.x / 10.0, hit.y / 10.0,
-                     hit.z / 10.0, kHitSigmaMm, event, trackId, 0, vertexId,
-                     minusDcaZ, track.eta, track.pt);
+                     hit.z / 10.0, kHitSigmaMm, event, trackId);
           }
           // One INTT row (must be ignored by the solver).
-          ntp.Fill(3, 0, 0, kInttRadiusMm / 10.0, 0, 0, 1.0, event, trackId, 0,
-                   vertexId, minusDcaZ, track.eta, track.pt);
-          const float trackInVertex = std::isfinite(track.z0) ? 1.0f : 0.0f;
-          trackNtp.Fill(event, trackId, vxReco, vyReco, vertexZ, fitted, trackInVertex);
+          ntp.Fill(3, 0, 0, kInttRadiusMm / 10.0, 0, 0, 1.0, event, trackId);
+          const float trackUsedForVertex = std::isfinite(track.z0) ? 1.0f : 0.0f;
+          trackNtp.Fill(event, trackId, vxReco, vyReco, vertexZ, fitted, trackUsedForVertex,
+                        0, vertexId, minusDcaZ, track.eta, track.pt);
           ++trackId;
           ++tracksWritten;
         }

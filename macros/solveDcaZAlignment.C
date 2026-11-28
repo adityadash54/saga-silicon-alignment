@@ -49,7 +49,7 @@
 //   - a_t, cot_t (per track) and a refitted z_v are profiled out; the
 //     remaining normal equations give dz of all chips at once.
 //   The vertex finder refits the vertex from the shifted tracks, so a change
-//   of a track's z0 changes its DCA_z only by f = 1 - track_in_vtx /
+//   of a track's z0 changes its DCA_z only by f = 1 - track_used_for_vtx /
 //   n_tracks_vtx (track_ntp). With vertexFollows (default) the model uses
 //   DCA_z(after) = a0 + f (a - a0) (a0: the current hit-only a), which
 //   turns the prior into a = -(1 - f) / f * a0 +- sigma_p / f; tracks with
@@ -81,11 +81,13 @@
 //
 // Inputs: one "list.txt:label" of MakeMilleFiles ntuples, read file by file.
 //   ntp:       layer, stave, chip, xglob, yglob, zglob (cm), errY (mm),
-//              event, track_id, track_crossing, vertex_id,
-//              residual_vertexY (-DCA_z, mm), track_eta, track_pt
-//   track_ntp: event, track_id, event_xvtx, event_yvtx, event_zvtx (mm)
-//   `event` counts per job, so a decreasing event (or a track id repeated
-//   within an event) starts a new segment of an hadd-merged file.
+//              event, track_id (clusters only)
+//   track_ntp: event, track_id, event_xvtx, event_yvtx, event_zvtx (mm),
+//              track_crossing, vertex_id, residual_vertexY (-DCA_z, mm),
+//              track_eta, track_pt
+//   ntp rows are matched to the track_ntp row with the same (event,
+//   track_id). `event` counts per job, so a decreasing event (or a track id
+//   repeated within an event) starts a new segment of an hadd-merged file.
 // Selection: known crossing, pT >= minimumPtGeV, finite |-DCA_z| <=
 //   maxAbsMinusDcaZMm, >= 1 MVTX hit in each layer (<= 8 hits), a track_ntp
 //   row, >= 2 such tracks in the vertex if it is refitted; eventParity 0/1 keeps even/odd
@@ -160,8 +162,8 @@ namespace
     float eta = 0;
     float minusDcaZNtp = 0;
     // Fraction of a change of the track's z0 that remains in its DCA_z once
-    // the vertex finder refits the vertex: 1 - track_in_vtx / n_tracks_vtx
-    // with vertexFollows, else 1.
+    // the vertex finder refits the vertex:
+    // 1 - track_used_for_vtx / n_tracks_vtx with vertexFollows, else 1.
     float vertexFactor = 1;
     bool used = true;
   };
@@ -367,11 +369,17 @@ namespace
     // read only for the vertexFollows factor.
     float nTracks = 0;
     float inVertex = 0;
+    // Track quantities, used for every ntp row (cluster) of the track.
+    float crossing = 0;
+    long vertexId = -1;
+    float minusDcaZ = 0;
+    float eta = 0;
+    float pt = 0;
   };
 
   // track_ntp rows (one per track, filled in the same order as ntp) ->
-  // event vertex position (mm), and with needVertexTracks n_tracks_vtx and
-  // track_in_vtx.
+  // event vertex position (mm), the track quantities, and with
+  // needVertexTracks n_tracks_vtx and track_used_for_vtx.
   bool read_vertex_positions(
     TFile& file,
     bool needVertexTracks,
@@ -379,14 +387,17 @@ namespace
   {
     TTree* tree = dynamic_cast<TTree*>(file.Get("track_ntp"));
     if(!tree || !has_branches(tree, {"event", "track_id", "event_xvtx",
-                                     "event_yvtx", "event_zvtx"}))
+                                     "event_yvtx", "event_zvtx",
+                                     "track_crossing", "vertex_id",
+                                     "residual_vertexY", "track_eta",
+                                     "track_pt"}))
     {
       std::cerr << "ERROR: no usable track_ntp in " << file.GetName() << std::endl;
       return false;
     }
-    if(needVertexTracks && !has_branches(tree, {"n_tracks_vtx", "track_in_vtx"}))
+    if(needVertexTracks && !has_branches(tree, {"n_tracks_vtx", "track_used_for_vtx"}))
     {
-      std::cerr << "ERROR: vertexFollows needs n_tracks_vtx and track_in_vtx in "
+      std::cerr << "ERROR: vertexFollows needs n_tracks_vtx and track_used_for_vtx in "
                    "track_ntp; rerun with vertexFollows = false." << std::endl;
       return false;
     }
@@ -396,12 +407,17 @@ namespace
     TTreeReaderValue<Float_t> x(reader, "event_xvtx");
     TTreeReaderValue<Float_t> y(reader, "event_yvtx");
     TTreeReaderValue<Float_t> z(reader, "event_zvtx");
+    TTreeReaderValue<Float_t> crossing(reader, "track_crossing");
+    TTreeReaderValue<Float_t> vertexId(reader, "vertex_id");
+    TTreeReaderValue<Float_t> minusDcaZ(reader, "residual_vertexY");
+    TTreeReaderValue<Float_t> eta(reader, "track_eta");
+    TTreeReaderValue<Float_t> pt(reader, "track_pt");
     std::unique_ptr<TTreeReaderValue<Float_t>> nTracks;
     std::unique_ptr<TTreeReaderValue<Float_t>> inVertex;
     if(needVertexTracks)
     {
       nTracks = std::make_unique<TTreeReaderValue<Float_t>>(reader, "n_tracks_vtx");
-      inVertex = std::make_unique<TTreeReaderValue<Float_t>>(reader, "track_in_vtx");
+      inVertex = std::make_unique<TTreeReaderValue<Float_t>>(reader, "track_used_for_vtx");
     }
 
     int segment = 0;
@@ -428,6 +444,11 @@ namespace
         position.nTracks = **nTracks;
         position.inVertex = **inVertex;
       }
+      position.crossing = *crossing;
+      position.vertexId = std::isfinite(*vertexId) ? std::llround(*vertexId) : -1;
+      position.minusDcaZ = *minusDcaZ;
+      position.eta = *eta;
+      position.pt = *pt;
       positions[TrackKey(segment, eventNumber, id)] = position;
     }
     return true;
@@ -443,19 +464,17 @@ namespace
     double sigma;
   };
 
+  // MVTX hits of one track from ntp; its track quantities are in the
+  // track_ntp row with the same (segment, event, track_id).
   struct PendingTrack
   {
     long id = -1;
-    long vertexId = -1;
-    float pt = 0;
-    float eta = 0;
-    float minusDcaZ = 0;
-    float crossing = 0;
     std::vector<RawHit> hits;
   };
 
-  // 1 - track_in_vtx / n_tracks_vtx: the vertex finder averages the tracks of
-  // the vertex, so it follows a shift of this track's z0 by that fraction.
+  // 1 - track_used_for_vtx / n_tracks_vtx: the vertex finder averages the
+  // tracks of the vertex, so it follows a shift of this track's z0 by that
+  // fraction.
   // Only for the fixed reconstructed vertex with vertexFollows.
   double vertex_factor(const VertexPosition& position, const Settings& settings)
   {
@@ -482,18 +501,25 @@ namespace
     {
       ReadCounts& counts = sample.counts;
       ++counts.tracks;
-      if(!std::isfinite(track.crossing) || track.crossing == kUnknownCrossing)
+      const auto position = positions.find(TrackKey(segment, eventNumber, track.id));
+      if(position == positions.end())
+      {
+        ++counts.noVertexRow;
+        continue;
+      }
+      const VertexPosition& row = position->second;
+      if(!std::isfinite(row.crossing) || row.crossing == kUnknownCrossing)
       {
         ++counts.unknownCrossing;
         continue;
       }
-      if(!(track.pt >= settings.minimumPtGeV))
+      if(!(row.pt >= settings.minimumPtGeV))
       {
         ++counts.failedPt;
         continue;
       }
-      if(!std::isfinite(track.minusDcaZ) ||
-         std::fabs(track.minusDcaZ) > settings.maxAbsMinusDcaZMm)
+      if(!std::isfinite(row.minusDcaZ) ||
+         std::fabs(row.minusDcaZ) > settings.maxAbsMinusDcaZMm)
       {
         ++counts.failedDca;
         continue;
@@ -513,19 +539,13 @@ namespace
         ++counts.tooManyHits;
         continue;
       }
-      const auto position = positions.find(TrackKey(segment, eventNumber, track.id));
-      if(position == positions.end())
-      {
-        ++counts.noVertexRow;
-        continue;
-      }
-      if(vertex_factor(position->second, settings) < kMinVertexFactor)
+      if(vertex_factor(row, settings) < kMinVertexFactor)
       {
         ++counts.ownVertex;
         continue;
       }
-      byVertex[track.vertexId].push_back(&track);
-      vertexOf[&track] = position->second;
+      byVertex[row.vertexId].push_back(&track);
+      vertexOf[&track] = row;
     }
 
     for(const auto& [vertexId, tracks] : byVertex)
@@ -546,13 +566,13 @@ namespace
       {
         const VertexPosition& position = vertexOf[track];
         const double zReference = settings.useRecoVertex ? position.z : vertexReference;
-        const double cotReference = std::sinh(track->eta);
+        const double cotReference = std::sinh(position.eta);
         TrackRecord record;
         record.firstHit = static_cast<int>(sample.hits.size());
         record.nHits = static_cast<int>(track->hits.size());
-        record.pt = track->pt;
-        record.eta = track->eta;
-        record.minusDcaZNtp = track->minusDcaZ;
+        record.pt = position.pt;
+        record.eta = position.eta;
+        record.minusDcaZNtp = position.minusDcaZ;
         record.vertexFactor = static_cast<float>(vertex_factor(position, settings));
         std::set<int> chipsOfTrack;
         for(const RawHit& raw : track->hits)
@@ -602,9 +622,7 @@ namespace
     }
     TTree* tree = dynamic_cast<TTree*>(file->Get("ntp"));
     if(!tree || !has_branches(tree, {"layer", "stave", "chip", "xglob", "yglob",
-                                     "zglob", "errY", "event", "track_id",
-                                     "track_crossing", "vertex_id",
-                                     "residual_vertexY", "track_eta", "track_pt"}))
+                                     "zglob", "errY", "event", "track_id"}))
     {
       std::cerr << "ERROR: no usable ntp in " << filename << std::endl;
       return false;
@@ -621,11 +639,6 @@ namespace
     TTreeReaderValue<Float_t> errY(reader, "errY");
     TTreeReaderValue<Float_t> event(reader, "event");
     TTreeReaderValue<Float_t> trackId(reader, "track_id");
-    TTreeReaderValue<Float_t> crossing(reader, "track_crossing");
-    TTreeReaderValue<Float_t> vertexId(reader, "vertex_id");
-    TTreeReaderValue<Float_t> minusDcaZ(reader, "residual_vertexY");
-    TTreeReaderValue<Float_t> eta(reader, "track_eta");
-    TTreeReaderValue<Float_t> pt(reader, "track_pt");
 
     int segment = 0;
     long currentEvent = -1;
@@ -672,11 +685,6 @@ namespace
         }
         PendingTrack track;
         track.id = id;
-        track.vertexId = std::isfinite(*vertexId) ? std::llround(*vertexId) : -1;
-        track.pt = *pt;
-        track.eta = *eta;
-        track.minusDcaZ = *minusDcaZ;
-        track.crossing = *crossing;
         pending.push_back(track);
       }
 
@@ -1927,7 +1935,7 @@ void solveDcaZAlignment(
             << (useRecoVertex
                   ? "reconstructed (track_ntp event_zvtx), sigma_z = " +
                       std::to_string(vertexZSigmaMm) + " mm" +
-                      (vertexFollows ? ", follows the tracks (1 - track_in_vtx / n_tracks_vtx)"
+                      (vertexFollows ? ", follows the tracks (1 - track_used_for_vtx / n_tracks_vtx)"
                                      : ", fixed")
                   : std::string("refitted from the selected tracks"))
             << "; hit floor " << hitFloorMm << " mm; scattering "
