@@ -4,7 +4,7 @@ This document describes how the tracking expert agent retrieves passages
 from the alignment literature: a local hybrid search (BM25 keyword ranking
 plus embedding similarity) over the papers and talks in
 `docs/TrackingLiterature/`. The README has a short overview
-([Literature retrieval for the tracking expert](../README.md#literature-retrieval-for-the-tracking-expert));
+([Literature retrieval for the tracking expert (agentic RAG)](../README.md#literature-retrieval-for-the-tracking-expert-agentic-rag));
 this is the detailed version. Code: `stdiag/literature.py` (index and
 search) and `stdiag/tracking_expert.py` (use by the agent).
 

@@ -22,19 +22,21 @@ test the reviewer can run to confirm it.
 
 ### Motivation
 
-- **Alignment determines tracking quality.** Track momentum, DCA and
+- **Alignment is crucial for charged particle tracking:** Measurement of track momentum, the distance of closest approach to the vertex (DCA) and
   vertexing depend strongly on the position of the sensors relative to the
-  ideal geometry, and their position and orientation must be accounted for
-  at the micrometer level. A sensor displaced from its assumed position
-  biases every track that crosses it.
-- **Manual inspection is the bottleneck.** Each
-  production (an alignment iteration, a run or a software build) yields 1550
+  ideal geometry. A sensor displaced from its assumed position
+  biases every track that crosses it, therefore the position and orientation of every sensor must be accounted for
+  at the micrometer level. Heavy flavor hadrons, whose study is one of the main objectives of the sPHENIX experiment, are identified through the separation of secondary from primary vertices (cτ ≈ 123 µm for the D⁰), which depends strongly on the alignment precision.
+- **The bottleneck - Manual inspection of 4230 tests per reconstruction pass (1410 distributions, each 
+  tested for mean, width and number of entries) $\times$ hundreds of passes:** Each reconstruction
+  pass (an alignment iteration, a run or a software build) yields 1410
   residual distributions: 432 MVTX chips and 224 INTT sensors in two
-  coordinates (1312), 104 stave and ladder aggregates (208), and 30
-  track-to-vertex distributions, or about 3100 means and widths in total. The
-  software that produces them (`coresoftware`, ACTS, Millepede-II) changes
-  frequently. Therefore manually inspecting the changes is time consuming,
-  labor intensive and error-prone.
+  coordinates (1312), and 98 track-to-vertex distributions (−DCA_xy and
+  −DCA_z for all tracks, 14 track-φ bins, 10 pT bins, 10 p bins and 14 η
+  bins), each tested for its mean, width and number of entries. The software chain producing them (`coresoftware` and ACTS for
+  reconstruction, Millepede-II for the alignment fit) changes
+  frequently, and hundreds of reconstruction passes must be checked to monitor and improve the alignment. Inspecting the changes by hand is therefore
+  time consuming, labor intensive and error-prone.
 
 ### What is measured
 
@@ -48,14 +50,14 @@ test the reviewer can run to confirm it.
   78 µm pitch, 16 or 20 mm long) combined with the track's own uncertainty.
   The track-to-vertex residuals (−DCA_xy, −DCA_z) should be centred at zero
   and independent of track direction (φ).
-- **Drift detection.** Relative to a reference production, a sensor is
+- **Drift detection.** Relative to a reference reconstruction pass, a sensor is
   flagged when its mean shifts by more than 1.96 standard errors *and* by
   more than a physically meaningful minimum (MVTX 5 µm; INTT 20 µm in r-φ and
   1 mm in z; vertex 10/20 µm), or when its width changes by more than 10%
   with a significance above 3 (exact tests in
   [Fits and flagging criteria](#fits-and-flagging-criteria)).
-  Widths and means can be compared between runs, productions and alignment
-  iterations, or between data and simulation. A shift in the mean reveals a
+  Widths and means can be compared between runs, software builds and
+  alignment iterations, or between data and simulation. A shift in the mean reveals a
   sensor displacement, and a change in width reveals a change in resolution.
 
 ### Design
@@ -88,7 +90,7 @@ test the reviewer can run to confirm it.
     run that search itself, and also searches the ACTS and Millepede-II
     documentation and the code. It checks each hypothesis against the
     documentation and code, with the literature as supporting evidence
-    ([Literature retrieval](#literature-retrieval-for-the-tracking-expert)).
+    ([Literature retrieval](#literature-retrieval-for-the-tracking-expert-agentic-rag)).
 
   The two experts verify each other's claims in a dialogue routed by fixed
   Python code. Each hypothesis comes with a check to confirm it; the human
@@ -120,6 +122,8 @@ Synthetic data with known, injected changes were used for evaluation. Details ar
   findings.
 
 ## Architecture
+
+![SAGA architecture: a deterministic core that runs locally without AI, and a read-only agentic root-cause analysis, with the type of each agent](docs/figures/saga_architecture.svg)
 
 ```mermaid
 flowchart LR
@@ -165,6 +169,7 @@ notebooks/   run_stability_synthetic.ipynb (change-point methods on the
 tests/       pytest suite (no AI calls)
 evals/       evaluation layer for the AI agents (see evals/README.md)
 docs/        literature_rag.md (design of the literature retrieval);
+             figures/ (architecture diagram);
              TrackingLiterature/ alignment papers and talks (PDFs, local only)
 inputs/      residual_fits_<name>.csv tables to compare (local only;
              one synthetic example pair is committed)
@@ -238,7 +243,7 @@ can be set with environment variables:
 
 Put the alignment papers and talks (PDFs) in `docs/TrackingLiterature/`
 (git-ignored), then build the local search index. How it works:
-[Literature retrieval](#literature-retrieval-for-the-tracking-expert) and
+[Literature retrieval](#literature-retrieval-for-the-tracking-expert-agentic-rag) and
 [`docs/literature_rag.md`](docs/literature_rag.md).
 
 ```bash
@@ -284,7 +289,7 @@ writes exactly these branches and is a working example of the format.
 Run from the repository root. The fit tables to compare go in `inputs/`;
 each comparison gets its own folder, `runs/<a>_vs_<b>/`, which every later
 step writes into. Nothing in `inputs/` or `runs/` is committed. Inputs to the
-macro are given as `list:label` pairs; labels name the productions in every
+macro are given as `list:label` pairs; labels name the reconstruction passes in every
 report. The commands paste into zsh as they are; for the commented example
 pair below, run `setopt interactivecomments` first.
 
@@ -597,7 +602,7 @@ changes these flags.
 - **Entries z** is the change in units of its Poisson error: N₁ = 3000 →
   N₂ = 3160 (+5.3%) gives z = 2.0, which can be noise; at 30000 entries the
   same +5.3% gives z = 6.4. At z > 3 about 0.3% of unchanged rows are
-  flagged by chance (about 4 of 1550), always in pairs, since a chip's r-φ
+  flagged by chance (about 4 of 1410), always in pairs, since a chip's r-φ
   and z rows share their clusters.
 - **Raw counts** flag almost every row when the two inputs have different
   numbers of events or tracks; use `--entries-normalization detector` (or
@@ -634,9 +639,15 @@ outside an explicit list refused (`--permission-mode dontAsk`).
 
 | Agent | Works in | Tools | Reads | Produces |
 |---|---|---|---|---|
-| Triage | empty temporary folder | none | the comparison data it is given (flagged rows, stave overviews of flagged layers, not-comparable and notable-unflagged entries) | grouped findings with priorities |
-| Coresoftware expert | range clone of `coresoftware/` (two versions; the checkout itself for `--since`) | Read, Grep, Glob, read-only git (`log`, `show`, `diff`, `blame`, `status`, ...; no `git grep`, whose `-O` runs a program; `--output` and branch changes blocked) | code of the comparison version and the commits in one build but not the other, in tier 1 (`TrackerMillepedeAlignment/`) and tier 2 (what `MakeMilleFiles.cc` depends on), listed per tier and side in the request; later commits as evidence; local diffs and `labels.csv`, code map | ranked hypotheses: tier, commit, side, file:line, mechanism, test, confidence; later fixes or reverts; or "the reason could not be found from the changes in `TrackerMillepedeAlignment/` or the files it depends on" |
-| Tracking expert | `coresoftware/` + `tracking_docs/` + `docs/TrackingLiterature/` | as above + `stdiag-literature search`; no network access (no web fetch or search) | ACTS 45.0.0 docs, headers and sources (local snapshot), Millepede-II manual, sPHENIX code, alignment literature (best passages for the finding in its request; more by searching) | per-hypothesis verdict (consistent / partly / inconsistent / cannot verify) with documentation, code and literature citations |
+| Triage<br/>*read-only classification agent*: one pass with no tools via the Claude Code CLI; read-only lookup tools over several turns with `--backend api` | empty temporary folder | none | the comparison data it is given (flagged rows, stave overviews of flagged layers, not-comparable and notable-unflagged entries) | grouped findings with priorities |
+| Coresoftware expert<br/>*tool-using code-investigation agent (ReAct loop, read-only git)* | range clone of `coresoftware/` (two versions; the checkout itself for `--since`) | Read, Grep, Glob, read-only git (`log`, `show`, `diff`, `blame`, `status`, ...; no `git grep`, whose `-O` runs a program; `--output` and branch changes blocked) | code of the comparison version and the commits in one build but not the other, in tier 1 (`TrackerMillepedeAlignment/`) and tier 2 (what `MakeMilleFiles.cc` depends on), listed per tier and side in the request; later commits as evidence; local diffs and `labels.csv`, code map | ranked hypotheses: tier, commit, side, file:line, mechanism, test, confidence; later fixes or reverts; or "the reason could not be found from the changes in `TrackerMillepedeAlignment/` or the files it depends on" |
+| Tracking expert<br/>*agentic-RAG verifier (critic) agent* | `coresoftware/` + `tracking_docs/` + `docs/TrackingLiterature/` | as above + `stdiag-literature search`; no network access (no web fetch or search) | ACTS 45.0.0 docs, headers and sources (local snapshot), Millepede-II manual, sPHENIX code, alignment literature (best passages for the finding in its request; more by searching) | per-hypothesis verdict (consistent / partly / inconsistent / cannot verify) with documentation, code and literature citations |
+
+Agent types: a *ReAct* agent alternates reasoning with tool calls and
+chooses its next call from what the previous one returned; an *agentic-RAG*
+agent decides itself when and what to search in the literature index instead
+of receiving a fixed set of passages only; a *critic* checks another agent's
+claims rather than proposing its own.
 
 "Notable unflagged" entries (z > 5 but below the minimum shift, width
 significance > 4, or fewer than 200 entries) are shown to the triage so it
@@ -663,7 +674,7 @@ State is saved after every turn (`dialogue_*.json`); the transcript is
 answer, and `review check` runs a one-off tracking expert review of any
 answer or transcript.
 
-## Literature retrieval for the tracking expert
+## Literature retrieval for the tracking expert (agentic RAG)
 
 The tracking expert also checks hypotheses against how other experiments
 met similar effects (weak modes and their constraints, systematic
@@ -1018,7 +1029,7 @@ Tested:
 Not yet run live: the vertex page and VERTEX rows (including the pT, p and
 η bins and their pages) on real `track_ntp`,
 `macros/plot_fits_overlaid_stavechip.C` on real `ntp` files, the INTT z box
-fit and `out_of_range` on real `ntp` files, the triage on real productions
+fit and `out_of_range` on real `ntp` files, the triage on real reconstruction passes
 (it is tested on synthetic comparisons only), the coresoftware expert and
 the expert dialogue (the tracking expert has only the 3-case pilot on
 synthetic findings), whether the read-only and no-network limits hold in

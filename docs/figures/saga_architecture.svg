@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1700 640" font-family="Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#52514e"/>
+    </marker>
+    <style>
+      .t  { font-size: 22px; font-weight: bold; fill: #0b0b0b; }
+      .s  { font-size: 17px; fill: #52514e; }
+      .z  { font-size: 24px; font-weight: bold; }
+      .c  { font-size: 18px; fill: #52514e; font-style: italic; }
+      .l  { font-size: 16px; fill: #52514e; }
+      .ln { stroke: #52514e; stroke-width: 2.5; fill: none; marker-end: url(#arr); }
+      .det { fill: #ffffff; stroke: #1baf7a; stroke-width: 2.5; }
+      .ai  { fill: #ffffff; stroke: #6250d6; stroke-width: 2.5; }
+      .hum { fill: #f3f2ee; stroke: #0b0b0b; stroke-width: 3; }
+      .tag { font-size: 15px; font-style: italic; fill: #6250d6; }
+    </style>
+  </defs>
+
+  <!-- Zones -->
+  <rect x="20" y="20" width="800" height="600" rx="18" fill="#e9f7f1" stroke="#1baf7a" stroke-width="2"/>
+  <text x="44" y="60" class="z" fill="#0f7a55">Deterministic core: local, no AI</text>
+  <text x="44" y="600" class="c">Fixed thresholds · reproducible · nothing leaves the machine</text>
+
+  <rect x="850" y="20" width="830" height="600" rx="18" fill="#f0eefb" stroke="#6250d6" stroke-width="2"/>
+  <text x="874" y="60" class="z" fill="#4b3cb8">Agentic root-cause analysis: read-only</text>
+  <text x="874" y="600" class="c">Agents never change a flag or pick who runs next · the human decides</text>
+
+  <!-- Deterministic nodes -->
+  <rect x="40" y="260" width="230" height="90" rx="12" class="det"/>
+  <text x="155" y="297" text-anchor="middle" class="t">ntuples per label</text>
+  <text x="155" y="325" text-anchor="middle" class="s">ntp + track_ntp</text>
+  <text x="155" y="378" text-anchor="middle" class="l">from MakeMilleFiles</text>
+
+  <rect x="310" y="260" width="230" height="90" rx="12" class="det"/>
+  <text x="425" y="292" text-anchor="middle" class="t">Per-chip fits (ROOT)</text>
+  <text x="425" y="316" text-anchor="middle" class="s">1410 (μ, σ) per</text>
+  <text x="425" y="337" text-anchor="middle" class="s">reconstruction pass</text>
+
+  <rect x="580" y="140" width="220" height="90" rx="12" class="det"/>
+  <text x="690" y="177" text-anchor="middle" class="t">compare_runs</text>
+  <text x="690" y="205" text-anchor="middle" class="s">A vs B → flags</text>
+
+  <rect x="580" y="390" width="220" height="90" rx="12" class="det"/>
+  <text x="690" y="427" text-anchor="middle" class="t">run_stability</text>
+  <text x="690" y="455" text-anchor="middle" class="s">CUSUM · PELT · BOCPD</text>
+  <text x="690" y="510" text-anchor="middle" class="l">→ change points per sensor</text>
+
+  <path d="M270,305 L306,305" class="ln"/>
+  <path d="M540,290 L576,200" class="ln"/>
+  <path d="M540,320 L576,420" class="ln"/>
+  <text x="590" y="372" class="l">one table per run</text>
+
+  <!-- AI / human nodes -->
+  <rect x="880" y="140" width="230" height="112" rx="12" class="ai"/>
+  <text x="995" y="177" text-anchor="middle" class="t">Triage agent</text>
+  <text x="995" y="202" text-anchor="middle" class="tag">read-only classification agent</text>
+  <text x="995" y="230" text-anchor="middle" class="s">groups flags → findings</text>
+  <text x="995" y="278" text-anchor="middle" class="l">code check: every flag in a finding</text>
+
+  <rect x="1170" y="140" width="230" height="90" rx="12" class="hum"/>
+  <text x="1285" y="177" text-anchor="middle" class="t">Human reviewer</text>
+  <text x="1285" y="205" text-anchor="middle" class="s">list · show · ask · decide</text>
+
+  <rect x="1450" y="140" width="210" height="90" rx="12" fill="#ffffff" stroke="#52514e" stroke-width="2" stroke-dasharray="6 4"/>
+  <text x="1555" y="177" text-anchor="middle" class="t">Review log</text>
+  <text x="1555" y="205" text-anchor="middle" class="s">decision + evidence</text>
+
+  <rect x="900" y="400" width="300" height="124" rx="12" class="ai"/>
+  <text x="1050" y="438" text-anchor="middle" class="t">coresoftware expert</text>
+  <text x="1050" y="463" text-anchor="middle" class="tag">tool-using code investigator · ReAct</text>
+  <text x="1050" y="490" text-anchor="middle" class="s">read-only git: log · blame · diff</text>
+  <text x="1050" y="512" text-anchor="middle" class="s">→ ranked hypotheses + tests</text>
+
+  <rect x="1340" y="400" width="320" height="124" rx="12" class="ai"/>
+  <text x="1500" y="438" text-anchor="middle" class="t">tracking expert</text>
+  <text x="1500" y="463" text-anchor="middle" class="tag">agentic-RAG verifier (critic)</text>
+  <text x="1500" y="490" text-anchor="middle" class="s">ACTS 45 + Millepede-II docs</text>
+  <text x="1500" y="512" text-anchor="middle" class="s">→ verdict per hypothesis</text>
+
+  <path d="M800,185 L876,185" class="ln"/>
+  <path d="M1110,185 L1166,185" class="ln"/>
+  <path d="M1400,185 L1446,185" class="ln"/>
+  <path d="M1240,230 L1100,396" class="ln"/>
+  <text x="1150" y="320" class="l" text-anchor="end">ask</text>
+  <path d="M1460,396 L1330,232" class="ln"/>
+  <text x="1420" y="320" class="l">results</text>
+  <path d="M1204,440 L1336,440" class="ln" marker-start="url(#arr)"/>
+  <text x="1270" y="428" class="l" text-anchor="middle">verify each</text>
+  <text x="1270" y="470" class="l" text-anchor="middle">≤3 turns each</text>
+</svg>

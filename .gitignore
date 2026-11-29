@@ -105,3 +105,6 @@ evals/**/trajectory/
 # Kept last so they win over /inputs/* and residual_fits_*.csv above.
 !/inputs/residual_fits_example_iter0.csv
 !/inputs/residual_fits_example_iter1.csv
+
+#Temporary macros for testing
+tmp_files/
