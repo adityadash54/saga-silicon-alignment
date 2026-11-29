@@ -149,6 +149,47 @@ def test_claude_code_effort_flag(monkeypatch, synthetic_outputs, effort):
     assert usage["effort"] == effort
 
 
+def test_binned_vertex_rows_reach_the_tools(monkeypatch,
+                                            binned_vertex_tables):
+    from stdiag.compare_runs import DEFAULT_MIN_SHIFT_MM, compare_tables
+
+    flags = compare_tables(*binned_vertex_tables, 0.10, 1.96,
+                           DEFAULT_MIN_SHIFT_MM,
+                           entries_normalization="detector")
+    monkeypatch.setattr(triage_agent.ComparisonData, "flags",
+                        triage_agent.with_entries_columns(flags))
+    rows = json.loads(triage_agent.list_flagged_chips(
+        detector="VERTEX", coord="dca_z_vs_eta"))["rows"]
+    assert [(row["chip"], row["bin_low"]) for row in rows] == [
+        (0, pytest.approx(-1.5))]
+    # One overview group per coord, so each variable is its own group.
+    overview = json.loads(triage_agent.get_stave_overview(
+        detector="VERTEX", only_with_flags=False))
+    assert {row["coord"] for row in overview} == {
+        f"dca_{coord}_vs_{variable}" for coord in ("xy", "z")
+        for variable in ("eta", "pt")}
+    assert len(json.loads(triage_agent.get_stave_rows(-1, -1))["rows"]) == 48
+
+    entries = [{"detector": "VERTEX", "layer": -1, "stave": -1, "chip": 0,
+                "coord": coord} for coord in ("dca_xy_vs_eta", "dca_z_vs_eta")]
+    findings = {"findings": [{"id": "F1", "group": "E", "priority": 1,
+                              "title": "fewer tracks at eta < -1.29",
+                              "entries": entries}]}
+    assert triage_agent.validate_findings(findings)["passed"]
+
+
+def test_old_flags_without_bin_columns(monkeypatch, synthetic_outputs):
+    import pandas as pd
+
+    flags = pd.read_csv(synthetic_outputs / "flags_Iter0_vs_Iter1.csv",
+                        dtype={"detector": str, "coord": str, "reason": str})
+    old = flags.drop(columns=["bin_low", "bin_high"])
+    monkeypatch.setattr(triage_agent.ComparisonData, "flags",
+                        triage_agent.with_entries_columns(old))
+    rows = json.loads(triage_agent.list_flagged_chips(limit=3))["rows"]
+    assert rows and all(row["bin_low"] is None for row in rows)
+
+
 def test_stave_overview_keeps_stave_row_apart(monkeypatch,
                                               flags_with_stave_rows):
     flags, quiet = flags_with_stave_rows

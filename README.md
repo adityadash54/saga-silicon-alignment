@@ -274,6 +274,7 @@ reference). Each file needs the trees that
 | `ntp` (required) | `layer`, `stave`, `chip`, `residualX`, `residualY` | One row per cluster. Layers 0–2 are MVTX (stave, chip 0–8), 3–6 INTT (ladder, sensor 0–3); other layers are ignored. `residualX` = local r-φ and `residualY` = local z residual in mm, measurement − fitted state |
 | `ntp` (optional) | `track_pt` | Only read with `residualMinimumPtGeV > 0` |
 | `track_ntp` (optional) | `residual_vertexX`, `residual_vertexY`, `track_phi`, `track_pt` | One row per track: (−DCA_xy, −DCA_z) in mm, track φ and pT. Written only with the event-vertex constraint on; without it, the VERTEX rows are `low_stats` |
+| `track_ntp` (optional) | `track_eta` | Track η, for the VERTEX p and η bins (p = pT·cosh η); without it in any input those rows and pages are left out |
 
 Other branches in the trees are ignored. `synthetic/make_synthetic_ntp.C`
 writes exactly these branches and is a working example of the format.
@@ -555,6 +556,21 @@ mm, for tracks with pT ≥ `vertexMinimumPtGeV`. `MakeMilleFiles` writes
 - `vertex_phi_fit_<label>.csv` holds the fit of A·sin(φ − φ0) + c to
   ⟨−DCA_xy⟩ vs track φ; A·(cos φ0, sin φ0) is the event vertex minus the
   point the tracks point back to. `compare_runs` does not read it.
+- The same tracks are also fitted in bins of track pT, p (= pT·cosh η) and
+  η, and every bin is compared like a sensor: `coord` = `dca_xy_vs_<v>` /
+  `dca_z_vs_<v>` with v = `pt`, `p`, `eta`, and the chip id is the bin. pT
+  and p have 10 bins with edges 0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.75, 1, 1.5, 3,
+  5.5 GeV/c; η has 14 equal bins over [−1.5, 1.5]. Tracks outside the edges
+  go in no bin (their number is printed). The columns `bin_low` / `bin_high`
+  hold the edges of every VERTEX bin (φ bins included) and are NaN
+  elsewhere; `compare_runs` carries them into the flags table. The bin
+  edges are copied in `plot_flagged_overlays.C`, which also draws these
+  rows.
+- The PDF ends with one page per track variable (pT, p, η, φ): the track
+  distribution, the share of tracks per bin relative to the first input
+  (what the entries test compares with `--entries-normalization detector`),
+  and the Gaussian μ and σ of −DCA_xy and −DCA_z per bin
+  (`drawKinematicPages`, on by default). The φ page uses the 14 φ-bin rows.
 
 **`trunc_mean_mm`, `trunc_mean_err_mm`** (all rows) are the unbinned mean,
 and its error, of the entries inside the histogram range (±2 mm for VERTEX;
@@ -567,7 +583,7 @@ detector, layer, stave, chip and coordinate:
 | Test | Fires when |
 |---|---|
 | Width | \|(σ₂ − σ₁)/σ₁\| > 0.10 **and** its significance \|σ₂/σ₁ − 1\| / δ(σ₂/σ₁) > 3 |
-| Mean | \|μ₂ − μ₁\| / √(δμ₁² + δμ₂²) > 1.96 **and** \|μ₂ − μ₁\| > minimum shift (MVTX 5 µm; INTT r-φ 20 µm, z 1 mm; VERTEX dca_xy 10 µm, dca_z 20 µm) |
+| Mean | \|μ₂ − μ₁\| / √(δμ₁² + δμ₂²) > 1.96 **and** \|μ₂ − μ₁\| > minimum shift (MVTX 5 µm; INTT r-φ 20 µm, z 1 mm; VERTEX dca_xy 10 µm, dca_z 20 µm, the same for the pT, p and η bins) |
 | Entries | \|a₂/a₁ − 1\| > 0.05 **and** \|a₂ − a₁\| / √(N₁/t₁² + N₂/t₂²) > 3, with a = N/t: t = 1 for raw counts (default), or the detector or layer total of chip rows of that coordinate (`--entries-normalization detector\|layer`) |
 
 A chip is flagged if any test fires. The width and mean tests need a fit
@@ -999,7 +1015,8 @@ Tested:
     (all cells, about 1 minute); it was executed cell by cell outside
     Jupyter, because no kernel could be started in the test environment.
 
-Not yet run live: the vertex page and VERTEX rows on real `track_ntp`,
+Not yet run live: the vertex page and VERTEX rows (including the pT, p and
+η bins and their pages) on real `track_ntp`,
 `macros/plot_fits_overlaid_stavechip.C` on real `ntp` files, the INTT z box
 fit and `out_of_range` on real `ntp` files, the triage on real productions
 (it is tested on synthetic comparisons only), the coresoftware expert and
@@ -1024,6 +1041,19 @@ practice, the API backend, and
 - VERTEX residuals are biased toward zero, because the vertex is fitted from
   the same tracks.
 - The VERTEX φ bins and `chip = −1` share tracks, so they aren't independent.
+  The same holds for the pT, p and η bins: one change can show up in several
+  variables, and the dca_xy and dca_z rows of a bin have the same entries,
+  so an entries change flags both. An entries-only change in these bins is
+  a change of the track distribution (acceptance, selection, efficiency),
+  not of alignment. Use `--entries-normalization detector` when the inputs
+  have different numbers of tracks; it normalises each `coord` to its own
+  total, so a large loss in a few bins also raises the share of every
+  other bin of that `coord`.
+- The DCA width falls steeply with pT (multiple scattering), so the pT bins
+  separate a material-like width change (low pT) from a resolution or
+  alignment change (high pT). A −DCA_z mean that changes linearly with η is
+  what a radial offset of the silicon gives (δz = δr·cot θ); a z offset
+  between silicon and vertex shifts all η bins equally.
 - A transverse silicon-to-vertex offset shows up as a sinusoid in φ, which
   can cancel in `chip = −1`.
 - Track φ is the momentum azimuth at the perigee. With `m_forceSiOnlyFit` and

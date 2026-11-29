@@ -25,6 +25,13 @@ every (detector, layer, stave, chip, coord):
 MVTX/INTT rows with chip = -1 are fits to the sum of all chips of the
 stave/ladder ("stave rows"); they get the same criteria and minimum shifts as
 the chips and are counted separately (level "stave") in the summary.
+VERTEX rows are track-to-vertex residuals (-DCA): coord dca_xy/dca_z with
+chip = track-phi bin (-1 = all tracks), and coord dca_xy_vs_<v>/dca_z_vs_<v>
+with chip = bin of track pT, p or eta (v = pt, p, eta); every bin is tested
+like a chip. Optional bin_low/bin_high columns (the bin edges) are carried
+into the flags table. With --entries-normalization detector each coord is
+normalised to its own total, so the entries test compares the shape of each
+track distribution.
 
 Usage:
   python -m stdiag.compare_runs inputs/residual_fits_Iter0.csv \
@@ -54,9 +61,10 @@ import pandas as pd
 
 from stdiag.paths import RUNS_DIR
 
-# chip is the chip/sensor id for MVTX/INTT (-1 = whole stave/ladder) and the
-# track-phi bin for VERTEX rows (-1 = all tracks, 0-13 = phi bins over
-# [-pi, pi)).
+# chip is the chip/sensor id for MVTX/INTT (-1 = whole stave/ladder); for
+# VERTEX rows it is the track-phi bin (coord dca_xy/dca_z: -1 = all tracks,
+# 0-13 = phi bins over [-pi, pi)) or the bin of track pT, p or eta (coord
+# dca_xy_vs_<v>/dca_z_vs_<v>).
 KEY_COLUMNS = ["detector", "layer", "stave", "chip", "coord"]
 STAVE_CHIP = -1
 FIT_COLUMNS = [
@@ -65,6 +73,11 @@ FIT_COLUMNS = [
     "fit_low_mm", "fit_high_mm",
 ]
 REQUIRED_COLUMNS = ["label", "listfile", *KEY_COLUMNS, *FIT_COLUMNS]
+# Edges of the VERTEX bins (NaN for chips and chip -1); tables written before
+# they existed lack them.
+BIN_COLUMNS = ["bin_low", "bin_high"]
+# Track variables of the binned VERTEX rows (coord dca_xy_vs_<v>, dca_z_vs_<v>).
+VERTEX_BINNED_VARIABLES = ("pt", "p", "eta")
 TEXT_COLUMNS = {"label": str, "listfile": str, "detector": str, "coord": str,
                 "fit_status": str}
 
@@ -77,6 +90,10 @@ DEFAULT_MIN_SHIFT_MM = {
     # track-phi bin (chip -1 = all tracks, chip 0-13 = phi bins).
     ("VERTEX", "dca_xy"): 0.010,
     ("VERTEX", "dca_z"): 0.020,
+    # The same residuals in bins of track pT, p and eta.
+    **{("VERTEX", f"dca_{coord}_vs_{variable}"): shift
+       for variable in VERTEX_BINNED_VARIABLES
+       for coord, shift in (("xy", 0.010), ("z", 0.020))},
 }
 
 
@@ -265,6 +282,23 @@ def describe_row(row: pd.Series, reference_label: str,
     return "; ".join(parts)
 
 
+def bin_edges(reference: pd.DataFrame, comparison: pd.DataFrame
+              ) -> pd.DataFrame:
+    """bin_low/bin_high per key, from the reference where it has them, else
+    from the comparison; empty (all NaN after the merge) when neither table
+    has the columns."""
+    tables = [table[KEY_COLUMNS + BIN_COLUMNS]
+              for table in (reference, comparison)
+              if set(BIN_COLUMNS) <= set(table.columns)]
+    if not tables:
+        return pd.DataFrame(columns=KEY_COLUMNS + BIN_COLUMNS).astype(
+            {**reference[KEY_COLUMNS].dtypes.to_dict(),
+             **{column: float for column in BIN_COLUMNS}})
+    edges = pd.concat(tables, ignore_index=True)
+    edges = edges.dropna(subset=BIN_COLUMNS, how="all")
+    return edges.drop_duplicates(KEY_COLUMNS, keep="first")
+
+
 def compare_tables(reference: pd.DataFrame, comparison: pd.DataFrame,
                    sigma_rel_threshold: float, z_threshold: float,
                    minimum_shift: dict, entries_rel_threshold: float = 0.05,
@@ -282,6 +316,8 @@ def compare_tables(reference: pd.DataFrame, comparison: pd.DataFrame,
         for column in FIT_COLUMNS for suffix in ("_1", "_2")})
     merged["fit_status_1"] = merged["fit_status_1"].fillna("missing")
     merged["fit_status_2"] = merged["fit_status_2"].fillna("missing")
+    merged = merged.merge(bin_edges(reference, comparison), on=KEY_COLUMNS,
+                          how="left")
 
     mu1, mu2 = merged["mu_1_mm"], merged["mu_2_mm"]
     mu_err1, mu_err2 = merged["mu_err_1_mm"], merged["mu_err_2_mm"]
@@ -467,8 +503,9 @@ def build_report(flags: pd.DataFrame, summary: dict) -> str:
     sections += [
         "## Caveats",
         "- About 1300 chip/coordinate tests (plus about 210 stave/ladder "
-        "tests when the table has chip = -1 stave rows, and 30 VERTEX tests "
-        "when track_ntp is present) are made per comparison; at z > 1.96 "
+        "tests when the table has chip = -1 stave rows, and 30 VERTEX phi "
+        "tests plus 68 VERTEX pT/p/eta bin tests when track_ntp is present) "
+        "are made per comparison; at z > 1.96 "
         "about 5% of unchanged entries pass the significance test by chance, "
         "so the minimum-shift requirement carries most of the rejection of "
         "chance flags.",
@@ -488,6 +525,18 @@ def build_report(flags: pd.DataFrame, summary: dict) -> str:
         "sinusoidal dca_xy shift versus phi that can average to almost zero "
         "in chip -1. The vertex is reconstructed from the same tracks, which "
         "biases these residuals toward zero.",
+        "- VERTEX rows with coord dca_xy_vs_<v> / dca_z_vs_<v> (v = pt, p, "
+        "eta) are the same residuals in bins of track pT, p (= pT cosh eta) "
+        "or eta; chip is the bin and bin_low / bin_high in the flags table "
+        "are its edges. The dca_xy and dca_z rows of a bin hold the same "
+        "tracks, so an entries change flags both, and all variables use the "
+        "same tracks, so one change can appear in several of them. An "
+        "entries-only change is a change in the track distribution "
+        "(acceptance, track selection or efficiency), not in alignment. With "
+        "--entries-normalization detector (or layer), a large loss in a few "
+        "bins raises the share of all other bins of that coord by the same "
+        "factor, so they can be flagged too. The DCA width falls steeply "
+        "with pT (multiple scattering), so compare widths bin by bin.",
         "- The width test requires a significance above the threshold "
         "('sigma rel signif.' column), so width changes compatible with "
         "statistical fluctuation are not flagged; at low statistics only "

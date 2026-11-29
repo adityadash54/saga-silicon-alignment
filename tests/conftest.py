@@ -38,6 +38,50 @@ def run_module(module: str, *args: str, cwd: Path | None = None,
     return result.stdout
 
 
+ETA_EDGES = [-1.5 + 3.0 * edge / 14 for edge in range(15)]
+PT_EDGES = [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.75, 1.0, 1.5, 3.0, 5.5]
+
+
+def binned_vertex_table(label: str, eta_counts: list[float],
+                        pt_counts: list[float], with_bin_columns: bool = True):
+    """A fit table with only VERTEX dca_xy/dca_z rows in bins of eta (14)
+    and pT (10), as plot_fits_overlaid_stavechip.C writes them: every fit ok,
+    mu = 0, so only the entries test can fire."""
+    import pandas as pd
+
+    rows = []
+    for variable, counts, edges in (("eta", eta_counts, ETA_EDGES),
+                                    ("pt", pt_counts, PT_EDGES)):
+        for chip, entries in enumerate(counts):
+            for coord in ("dca_xy", "dca_z"):
+                row = {"label": label, "listfile": f"list_{label}.txt",
+                       "detector": "VERTEX", "layer": -1, "stave": -1,
+                       "chip": chip, "coord": f"{coord}_vs_{variable}",
+                       "entries": entries, "entries_in_fit_window": entries,
+                       "populated_bins": 50, "fit_status": "ok", "mu_mm": 0.0,
+                       "mu_err_mm": 0.001, "sigma_mm": 0.05,
+                       "sigma_err_mm": 0.0005, "chi2": 40.0, "ndf": 45,
+                       "fit_low_mm": -0.1, "fit_high_mm": 0.1}
+                if with_bin_columns:
+                    row.update(bin_low=edges[chip], bin_high=edges[chip + 1])
+                rows.append(row)
+    return pd.DataFrame(rows)
+
+
+@pytest.fixture()
+def binned_vertex_tables():
+    """(reference, comparison): the comparison has 20% more tracks
+    everywhere and loses 30% of its tracks in eta bin 0 only."""
+    eta = [10000.0] * 14
+    pt = [5000.0, 30000.0, 25000.0, 20000.0, 18000.0, 30000.0, 20000.0,
+          20000.0, 15000.0, 1500.0]
+    eta_comparison = [1.2 * count for count in eta]
+    eta_comparison[0] *= 0.7
+    return (binned_vertex_table("Iter0", eta, pt),
+            binned_vertex_table("Iter1", eta_comparison,
+                                [1.2 * count for count in pt]))
+
+
 @pytest.fixture(scope="session")
 def synthetic_outputs(tmp_path_factory) -> Path:
     """Synthetic fit tables (seed 20261001) compared by compare_runs."""

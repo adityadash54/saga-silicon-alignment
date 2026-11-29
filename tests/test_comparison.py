@@ -134,6 +134,63 @@ def test_min_shift_override():
         parse_min_shift_overrides(["TPC:z=1"])
 
 
+def test_binned_vertex_min_shifts():
+    for variable in ("pt", "p", "eta"):
+        assert DEFAULT_MIN_SHIFT_MM[("VERTEX", f"dca_xy_vs_{variable}")] == 0.010
+        assert DEFAULT_MIN_SHIFT_MM[("VERTEX", f"dca_z_vs_{variable}")] == 0.020
+    shifts = parse_min_shift_overrides(["VERTEX:dca_z_vs_eta=0.05"])
+    assert shifts[("VERTEX", "dca_z_vs_eta")] == 0.05
+    assert shifts[("VERTEX", "dca_z_vs_pt")] == 0.020
+    with pytest.raises(SystemExit):
+        parse_min_shift_overrides(["VERTEX:dca_z_vs_phi=0.05"])
+
+
+def flagged_keys(flags):
+    return set(flags.loc[flags["flagged"], ["coord", "chip"]]
+               .itertuples(index=False, name=None))
+
+
+def test_binned_vertex_entries_are_normalised_per_coord(binned_vertex_tables):
+    reference, comparison = binned_vertex_tables
+    detector = compare_tables(reference, comparison, 0.10, 1.96,
+                              DEFAULT_MIN_SHIFT_MM,
+                              entries_normalization="detector")
+    # Each coord is its own total: the 20% more tracks cancel, the eta shape
+    # change flags only eta bin 0 (both coords), the pT bins stay unchanged.
+    assert flagged_keys(detector) == {("dca_xy_vs_eta", 0),
+                                      ("dca_z_vs_eta", 0)}
+    assert not detector.loc[detector["flagged"], "flag_mean"].any()
+
+    raw = compare_tables(reference, comparison, 0.10, 1.96,
+                         DEFAULT_MIN_SHIFT_MM, entries_normalization="raw")
+    assert raw["flag_entries"].sum() > len(raw) // 2
+
+
+def test_bin_edges_reach_the_flags(binned_vertex_tables):
+    reference, comparison = binned_vertex_tables
+    flags = compare_tables(reference, comparison, 0.10, 1.96,
+                           DEFAULT_MIN_SHIFT_MM)
+    row = flags.query("coord == 'dca_z_vs_eta' and chip == 0").iloc[0]
+    assert (row["bin_low"], row["bin_high"]) == pytest.approx((-1.5, -1.5 + 3 / 14))
+    row = flags.query("coord == 'dca_xy_vs_pt' and chip == 9").iloc[0]
+    assert (row["bin_low"], row["bin_high"]) == (3.0, 5.5)
+
+    # Tables without the columns still compare; the edges are then NaN, and
+    # one table with them is enough.
+    old = [table.drop(columns=["bin_low", "bin_high"])
+           for table in (reference, comparison)]
+    assert compare_tables(*old, 0.10, 1.96, DEFAULT_MIN_SHIFT_MM)[
+        ["bin_low", "bin_high"]].isna().all().all()
+    mixed = compare_tables(old[0], comparison, 0.10, 1.96,
+                           DEFAULT_MIN_SHIFT_MM)
+    assert mixed[["bin_low", "bin_high"]].notna().all().all()
+
+
+def test_synthetic_flags_have_empty_bin_columns(synthetic_outputs):
+    flags = pd.read_csv(synthetic_outputs / "flags_Iter0_vs_Iter1.csv")
+    assert flags[["bin_low", "bin_high"]].isna().all().all()
+
+
 def copy_tables(synthetic_outputs, folder, names):
     """Copy the Iter0/1/2 tables into folder as residual_fits_<name>.csv."""
     folder.mkdir(parents=True, exist_ok=True)

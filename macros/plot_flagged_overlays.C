@@ -17,9 +17,11 @@
 #include <iostream>
 #include <limits>
 #include <map>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 // Overlaid residual histograms of the flagged entries of one comparison, to
@@ -32,7 +34,10 @@
 //     residualY = local z, in mm);
 //   - whole-stave rows (chip = -1) as the sum of the stave's chips;
 //   - VERTEX rows from track_ntp (residual_vertexX/Y = -DCA_xy/-DCA_z, mm):
-//     chip = -1 all tracks, chip = 0..13 the track-phi bins over [-pi, pi).
+//     coord dca_xy/dca_z: chip = -1 all tracks, chip = 0..13 the track-phi
+//     bins over [-pi, pi); coord dca_xy_vs_<variable>/dca_z_vs_<variable>:
+//     chip = the bin of track pT, p (= pT cosh eta) or eta, with the bin
+//     edges of plot_fits_overlaid_stavechip.C (p and eta need track_eta).
 // Each panel overlays the two inputs normalised to unit area, with the
 // fitted means from the flags table as dashed lines and Delta mu, z and the
 // flag reason in the legend.
@@ -61,6 +66,16 @@ namespace
   constexpr double kInttZDisplayMm = 20.0;
   constexpr double kInttZHistogramMm = 40.0;
   constexpr double kVertexDisplayMm = 2.0;
+  // pT, p (= pT cosh eta) and eta bins of the VERTEX rows with coord
+  // dca_xy_vs_<variable> / dca_z_vs_<variable>, as kTrackMomentumEdgesGeV,
+  // kTrackEtaBins and kTrackEtaRange of plot_fits_overlaid_stavechip.C; keep
+  // them in sync.
+  constexpr double kTrackMomentumEdgesGeV[] = {
+    0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.75, 1.0, 1.5, 3.0, 5.5};
+  constexpr int kTrackMomentumBins =
+    sizeof(kTrackMomentumEdgesGeV) / sizeof(kTrackMomentumEdgesGeV[0]) - 1;
+  constexpr int kTrackEtaBins = 14;
+  constexpr double kTrackEtaRange = 1.5;
 
   struct FlaggedEntry
   {
@@ -69,6 +84,11 @@ namespace
     int stave = 0;
     int chip = 0;
     std::string coord;
+    // VERTEX rows: "" for the phi bins and all tracks (coord dca_xy/dca_z),
+    // otherwise "pt", "p" or "eta" (coord dca_*_vs_<variable>); transverse
+    // is true for -DCA_xy and false for -DCA_z.
+    std::string variable;
+    bool transverse = true;
     double mu1 = std::numeric_limits<double>::quiet_NaN();
     double mu2 = std::numeric_limits<double>::quiet_NaN();
     double sigma1 = std::numeric_limits<double>::quiet_NaN();
@@ -79,8 +99,63 @@ namespace
     double sigmaRelSignificance = std::numeric_limits<double>::quiet_NaN();
     bool flagMean = false;
     bool flagWidth = false;
+    bool flagEntries = false;
     TH1D* histograms[2] = {nullptr, nullptr};
   };
+
+  // Edge number edge (0..bins) of the eta binning, computed as uniform_edges
+  // of plot_fits_overlaid_stavechip.C does, so the edges agree exactly.
+  double eta_edge(int edge)
+  {
+    return -kTrackEtaRange + 2.0 * kTrackEtaRange * edge / kTrackEtaBins;
+  }
+
+  // Edges of bin of variable ("pt", "p" or "eta"); false for an unknown
+  // variable or bin.
+  bool kinematic_bin_edges(const std::string& variable, int bin, double& low,
+                           double& high)
+  {
+    if(variable == "eta" && bin >= 0 && bin < kTrackEtaBins)
+    {
+      low = eta_edge(bin);
+      high = eta_edge(bin + 1);
+      return true;
+    }
+    if((variable == "pt" || variable == "p") && bin >= 0 &&
+       bin < kTrackMomentumBins)
+    {
+      low = kTrackMomentumEdgesGeV[bin];
+      high = kTrackMomentumEdgesGeV[bin + 1];
+      return true;
+    }
+    return false;
+  }
+
+  // Bin of a track in the binning of variable, or -1 outside the edges or
+  // for a non-finite value; bins are [low, high) as in
+  // plot_fits_overlaid_stavechip.C.
+  int kinematic_bin(const std::string& variable, double pt, double eta)
+  {
+    const double value = variable == "eta" ? eta
+                         : variable == "p" ? pt * std::cosh(eta)
+                                           : pt;
+    if(!std::isfinite(value))
+    {
+      return -1;
+    }
+    const int bins = variable == "eta" ? kTrackEtaBins : kTrackMomentumBins;
+    for(int bin = 0; bin < bins; ++bin)
+    {
+      double low = 0.0;
+      double high = 0.0;
+      if(kinematic_bin_edges(variable, bin, low, high) && value >= low &&
+         value < high)
+      {
+        return bin;
+      }
+    }
+    return -1;
+  }
 
   // Splits one CSV line; handles double-quoted fields (pandas quotes fields
   // that contain commas).
@@ -180,6 +255,24 @@ namespace
       entry.stave = static_cast<int>(to_double(fields[column["stave"]]));
       entry.chip = static_cast<int>(to_double(fields[column["chip"]]));
       entry.coord = fields[column["coord"]];
+      if(entry.detector == "VERTEX")
+      {
+        entry.transverse = entry.coord.compare(0, 6, "dca_xy") == 0;
+        const std::string::size_type separator = entry.coord.find("_vs_");
+        if(separator != std::string::npos)
+        {
+          entry.variable = entry.coord.substr(separator + 4);
+          double low = 0.0;
+          double high = 0.0;
+          if(!kinematic_bin_edges(entry.variable, entry.chip, low, high))
+          {
+            std::cerr << "WARNING: skipping VERTEX " << entry.coord
+                      << " bin " << entry.chip
+                      << ": unknown variable or bin" << std::endl;
+            continue;
+          }
+        }
+      }
       entry.mu1 = to_double(fields[column["mu_1_mm"]]);
       entry.mu2 = to_double(fields[column["mu_2_mm"]]);
       entry.sigma1 = to_double(fields[column["sigma_1_mm"]]);
@@ -191,8 +284,25 @@ namespace
         to_double(fields[column["sigma_rel_significance"]]);
       entry.flagMean = fields[column["flag_mean"]] == "True";
       entry.flagWidth = fields[column["flag_width"]] == "True";
+      // Flags tables written before the entries test have no flag_entries.
+      entry.flagEntries = column.count("flag_entries") &&
+                          fields[column["flag_entries"]] == "True";
       entries.push_back(entry);
     }
+
+    // The flags table is sorted by chip before coord; group the VERTEX
+    // entries by coord (phi bins, then each track variable) instead, so the
+    // bins of one variable are drawn together.
+    const auto firstVertex = std::stable_partition(
+      entries.begin(), entries.end(),
+      [](const FlaggedEntry& entry) { return entry.detector != "VERTEX"; });
+    std::stable_sort(
+      firstVertex, entries.end(),
+      [](const FlaggedEntry& left, const FlaggedEntry& right)
+      {
+        return std::tie(left.coord, left.chip) <
+               std::tie(right.coord, right.chip);
+      });
     return true;
   }
 
@@ -275,8 +385,17 @@ namespace
   {
     if(entry.detector == "VERTEX")
     {
-      const std::string coord = entry.coord == "dca_xy" ? "#minusDCA_{xy}"
-                                                        : "#minusDCA_{z}";
+      const std::string coord = entry.transverse ? "#minusDCA_{xy}"
+                                                 : "#minusDCA_{z}";
+      double low = 0.0;
+      double high = 0.0;
+      if(kinematic_bin_edges(entry.variable, entry.chip, low, high))
+      {
+        const bool isEta = entry.variable == "eta";
+        return Form("VERTEX %s, %s bin %d [%.3g, %.3g)%s", coord.c_str(),
+                    isEta ? "#eta" : entry.variable == "p" ? "p" : "p_{T}",
+                    entry.chip, low, high, isEta ? "" : " GeV/c");
+      }
       return entry.chip < 0 ? Form("VERTEX %s, all tracks", coord.c_str())
                             : Form("VERTEX %s, #phi bin %d", coord.c_str(),
                                    entry.chip);
@@ -390,12 +509,47 @@ namespace
                 << "; VERTEX panels stay empty" << std::endl;
       return;
     }
+    // track_pt and track_eta are read only if present, so a track_ntp
+    // without them still fills the phi-bin entries; the pT, p and eta
+    // entries then stay empty.
+    chain.LoadTree(0);
+    const bool hasPt = chain.GetBranch("track_pt") != nullptr;
+    const bool hasEta = chain.GetBranch("track_eta") != nullptr;
+    for(const std::size_t index : vertexEntries)
+    {
+      const std::string& variable = entries[index].variable;
+      if((variable == "pt" && !hasPt) ||
+         ((variable == "p" || variable == "eta") && !(hasPt && hasEta)))
+      {
+        std::cerr << "WARNING: track_ntp in " << listfile << " lacks "
+                  << (hasPt ? "track_eta" : "track_pt") << "; the panel of "
+                  << entries[index].coord << " bin " << entries[index].chip
+                  << " stays empty" << std::endl;
+      }
+    }
     TTreeReader reader(&chain);
     TTreeReaderValue<Float_t> transverse(reader, "residual_vertexX");
     TTreeReaderValue<Float_t> longitudinal(reader, "residual_vertexY");
     TTreeReaderValue<Float_t> phi(reader, "track_phi");
+    std::unique_ptr<TTreeReaderValue<Float_t>> pt;
+    std::unique_ptr<TTreeReaderValue<Float_t>> eta;
+    if(hasPt)
+    {
+      pt = std::make_unique<TTreeReaderValue<Float_t>>(reader, "track_pt");
+    }
+    if(hasEta)
+    {
+      eta = std::make_unique<TTreeReaderValue<Float_t>>(reader, "track_eta");
+    }
     while(reader.Next())
     {
+      const double nan = std::numeric_limits<double>::quiet_NaN();
+      const double trackPt = pt ? static_cast<double>(**pt) : nan;
+      const double trackEta = eta ? static_cast<double>(**eta) : nan;
+      const std::map<std::string, int> kinematicBins = {
+        {"pt", kinematic_bin("pt", trackPt, trackEta)},
+        {"p", kinematic_bin("p", trackPt, trackEta)},
+        {"eta", kinematic_bin("eta", trackPt, trackEta)}};
       int phiBin = -2;
       if(std::isfinite(*phi))
       {
@@ -409,9 +563,11 @@ namespace
       for(const std::size_t index : vertexEntries)
       {
         FlaggedEntry& entry = entries[index];
-        const Float_t value =
-          entry.coord == "dca_xy" ? *transverse : *longitudinal;
-        if(std::isfinite(value) && (entry.chip == -1 || entry.chip == phiBin))
+        const Float_t value = entry.transverse ? *transverse : *longitudinal;
+        const bool inBin = entry.variable.empty()
+          ? entry.chip == -1 || entry.chip == phiBin
+          : entry.chip == kinematicBins.at(entry.variable);
+        if(std::isfinite(value) && inBin)
         {
           entry.histograms[input]->Fill(value);
         }
@@ -507,16 +663,29 @@ namespace
     TLatex text;
     text.SetNDC();
     text.SetTextSize(0.038);
-    const std::string test = entry.flagMean && entry.flagWidth
-                               ? "mean and width"
-                               : entry.flagWidth ? "width" : "mean";
+    std::string test;
+    for(const auto& flag : {std::make_pair(entry.flagMean, "mean"),
+                            std::make_pair(entry.flagWidth, "width"),
+                            std::make_pair(entry.flagEntries, "entries")})
+    {
+      if(flag.first)
+      {
+        test += (test.empty() ? "" : " and ") + std::string(flag.second);
+      }
+    }
+    if(test.empty())
+    {
+      test = "unknown";
+    }
     text.DrawLatex(0.16, 0.70, Form("#Delta#mu = %s (z = %.1f),  "
                                     "#sigma_{2}/#sigma_{1} #minus 1 = %+.0f%% "
                                     "(%.1f#sigma)",
                                     format_length(entry, entry.deltaMu).c_str(),
                                     entry.muZ, 100.0 * entry.sigmaRel,
                                     entry.sigmaRelSignificance));
-    text.DrawLatex(0.16, 0.65, Form("flagged by the %s test", test.c_str()));
+    text.DrawLatex(0.16, 0.65, Form("flagged by the %s test%s", test.c_str(),
+                                    test.find(" and ") == std::string::npos
+                                      ? "" : "s"));
   }
 }  // namespace
 

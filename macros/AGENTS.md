@@ -47,7 +47,8 @@ document all arguments and outputs.
     `xglob/yglob/zglob` (cm), `errY`, optionally `clusphi`, and the keys
     `event`, `track_id`.
   - `track_ntp`, one row per track (only with the event vertex):
-    `residual_vertexX/Y` (= -DCA_xy / -DCA_z), `track_phi`, `track_eta`,
+    `residual_vertexX/Y` (= -DCA_xy / -DCA_z), `track_phi`, `track_eta`
+    (optional for plot_fits_overlaid_stavechip.C: the p and eta bins),
     `track_pt`, `track_crossing`, `vertex_id`, `event_x/y/zvtx`,
     `n_tracks_vtx`, `track_used_for_vtx`, and the keys `event`, `track_id`.
   - Track quantities of an ntp row come from the track_ntp row of the same
@@ -63,8 +64,13 @@ document all arguments and outputs.
 1. `plot_fits_overlaid_stavechip.C` fills and fits the per-chip/sensor residuals and
    writes `residual_fits_<label>.csv` (one row per layer, stave, chip and coord),
    `vertex_phi_fit_<label>.csv`, and a PDF plus PNGs.
-   - VERTEX rows have layer = stave = -1. chip = -1 means all tracks, and
-     chip = 0..13 are the track-phi bins over [-pi, pi).
+   - VERTEX rows have layer = stave = -1. For coord dca_xy/dca_z, chip = -1
+     means all tracks, and chip = 0..13 are the track-phi bins over
+     [-pi, pi). For coord dca_xy_vs_<v>/dca_z_vs_<v> (v = pt, p, eta),
+     chip is the bin of track pT, p (= pT cosh eta) or eta; p and eta need
+     `track_eta` and are left out when no input has it. The columns
+     bin_low/bin_high hold the edges of every VERTEX bin (NaN elsewhere).
+   - The PDF ends with one page per track variable (pT, p, eta, phi).
    - INTT z uses a `box_gaus` fit; everything else uses a core Gaussian.
 2. `stdiag.compare_runs` (Python, parent directory) compares those CSVs and writes
    `runs/<a>_vs_<b>/flags_<a>_vs_<b>.csv`.
@@ -84,8 +90,9 @@ document all arguments and outputs.
   `sanitize_for_filename`, `parse_input_specs`, `validate_csv_labels`, the fit code)
   and constants (histogram ranges, `kResidualBins`, `kVertexPhiBins = 14`, fit
   thresholds) are copied between files. When you change one copy, check the others:
-  - plot_flagged_overlays.C must use the same histogram ranges as
-    plot_fits_overlaid_stavechip.C.
+  - plot_flagged_overlays.C must use the same histogram ranges and the same
+    pT/p/eta bin edges (kTrackMomentumEdgesGeV, kTrackEtaBins,
+    kTrackEtaRange) as plot_fits_overlaid_stavechip.C.
   - dca_fits CSV columns must match residual_fits.
   - The CSV columns are read by `stdiag` and by makeDcaZShiftedAlignment.C.
 - Signs: `residual_vertexX/Y` hold -DCA, so `mu_mm` of `dca_z` is <-DCA_z>.

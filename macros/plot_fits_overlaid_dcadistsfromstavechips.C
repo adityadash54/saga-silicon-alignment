@@ -1005,7 +1005,8 @@ namespace
 
   // Same columns as residual_fits_<label>.csv of
   // plot_fits_overlaid_stavechip.C; fit_model is always "gaus", so the box
-  // columns are NaN.
+  // columns are NaN, and there are no VERTEX bins, so bin_low/bin_high are
+  // NaN too.
   void write_fit_row(
     std::ofstream& output,
     const InputSpec& input,
@@ -1033,7 +1034,8 @@ namespace
            << "gaus" << ','
            << histogram->GetBinContent(0) << ','
            << histogram->GetBinContent(histogram->GetNbinsX() + 1) << ','
-           << nan << ',' << nan << ',' << nan << ',' << nan << '\n';
+           << nan << ',' << nan << ',' << nan << ',' << nan << ','
+           << nan << ',' << nan << '\n';
   }
 
   // Writes dca_fits_<label>.csv per input, one row per
@@ -1064,7 +1066,7 @@ namespace
                 "mu_err_mm,sigma_mm,sigma_err_mm,chi2,ndf,fit_low_mm,"
                 "fit_high_mm,trunc_mean_mm,trunc_mean_err_mm,fit_model,"
                 "n_underflow,n_overflow,box_length_mm,box_length_err_mm,"
-                "edge_sigma_mm,edge_sigma_err_mm\n";
+                "edge_sigma_mm,edge_sigma_err_mm,bin_low,bin_high\n";
 
       int rows = 0;
       int goodFits = 0;

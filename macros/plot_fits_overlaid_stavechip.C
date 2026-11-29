@@ -26,8 +26,10 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <map>
+#include <memory>
 #include <set>
 #include <sstream>
 #include <string>
@@ -40,11 +42,15 @@
 // fits them, and writes
 //   - one CSV table per input file list (writeToCsv), read by compare_runs.py,
 //     and, with track_ntp, one table per input with the A*sin(phi - phi0) + c
-//     fit to <-DCA_xy> vs track phi;
+//     fit to <-DCA_xy> vs track phi; with track_ntp the track-to-vertex
+//     residuals are also fitted in bins of track pT, p and eta, one CSV row
+//     per bin, so that every bin is compared like a sensor;
 //   - a PDF (plus PNGs with savePngs) starting with per-layer summary pages of the fitted
 //     mean and width of every chip versus its stave-chip ID
-//     (drawStaveChipSummary), then one page per stave and coordinate and a
-//     final track-to-vertex residual page (makePlots).
+//     (drawStaveChipSummary), then one page per stave and coordinate, a
+//     track-to-vertex residual page and one page per track variable (pT, p,
+//     eta, phi) with the track distribution and the -DCA fits per bin
+//     (makePlots).
 // Runs locally only; nothing is sent to any external service.
 
 namespace
@@ -115,6 +121,15 @@ namespace
   // MVTX staves (L0-L2) and INTT ladders (L3-L6) per layer; sets the
   // stave-chip ID axis of the summary pages, so missing staves show as gaps.
   constexpr int kStavesPerLayer[] = {12, 16, 20, 12, 12, 16, 16};
+  // Track-kinematic bins of the track-to-vertex residuals. pT and p (= pT
+  // cosh eta; track_ntp has no p branch) share the edges below; eta has
+  // kTrackEtaBins equal bins over +-kTrackEtaRange. Tracks outside the edges
+  // go in no bin. The pT, p and eta edges are copied in
+  // plot_flagged_overlays.C; keep them in sync.
+  constexpr double kTrackMomentumEdgesGeV[] = {
+    0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.75, 1.0, 1.5, 3.0, 5.5};
+  constexpr int kTrackEtaBins = 14;
+  constexpr double kTrackEtaRange = 1.5;
 
   struct InputSpec
   {
@@ -193,7 +208,62 @@ namespace
     std::vector<std::vector<ChipFitResult>> transversePhiFits;
     std::vector<std::vector<ChipFitResult>> longitudinalPhiFits;
     std::vector<PhiModulationFit> transversePhiModulationFits;
+    // Track-kinematic binnings, indexed as [binning] (kinematic_binnings()),
+    // then [input] and, for the -DCA histograms and fits, [bin]. The phi
+    // binning has no -DCA histograms of its own: it uses the phi-binned ones
+    // above. The track distributions keep the tracks outside the bins in
+    // their under/overflow.
+    std::vector<std::vector<TH1D*>> trackDistributions;
+    std::vector<std::vector<std::vector<TH1D*>>> kinematicTransverseHistograms;
+    std::vector<std::vector<std::vector<TH1D*>>>
+      kinematicLongitudinalHistograms;
+    std::vector<std::vector<std::vector<ChipFitResult>>>
+      kinematicTransverseFits;
+    std::vector<std::vector<std::vector<ChipFitResult>>>
+      kinematicLongitudinalFits;
   };
+
+  // One track variable of the kinematic pages. Binnings with ownRows write
+  // VERTEX rows with coord dca_xy_vs_<name> / dca_z_vs_<name> (chip = bin);
+  // phi has no rows of its own, its bins are the kVertexPhiBins rows (coord
+  // dca_xy / dca_z). Binnings with needsEta (p, eta) get no rows and no page
+  // when no input has track_eta.
+  struct KinematicBinning
+  {
+    const char* name;
+    const char* symbol;
+    const char* unit;
+    std::vector<double> edges;
+    bool ownRows;
+    bool needsEta;
+  };
+
+  std::vector<double> uniform_edges(int bins, double low, double high)
+  {
+    std::vector<double> edges;
+    for(int bin = 0; bin <= bins; ++bin)
+    {
+      edges.push_back(low + (high - low) * bin / bins);
+    }
+    return edges;
+  }
+
+  // Order: pT, p, eta, phi (see fill_vertex_histograms).
+  const std::vector<KinematicBinning>& kinematic_binnings()
+  {
+    static const std::vector<double> momentumEdges(
+      std::begin(kTrackMomentumEdgesGeV), std::end(kTrackMomentumEdgesGeV));
+    static const std::vector<KinematicBinning> binnings = {
+      {"pt", "p_{T}", "GeV/c", momentumEdges, true, false},
+      {"p", "p", "GeV/c", momentumEdges, true, true},
+      {"eta", "#eta", "",
+       uniform_edges(kTrackEtaBins, -kTrackEtaRange, kTrackEtaRange), true,
+       true},
+      {"phi", "#phi", "rad",
+       uniform_edges(kVertexPhiBins, -TMath::Pi(), TMath::Pi()), false,
+       false}};
+    return binnings;
+  }
 
   // ---------------------------------------------------------------------------
   // Inputs
@@ -399,6 +469,12 @@ namespace
     }
 
     return true;
+  }
+
+  bool has_branch(TChain* chain, const char* branch)
+  {
+    chain->LoadTree(0);
+    return chain->GetBranch(branch) != nullptr;
   }
 
   const DetectorConfig* get_detector_config(int layer)
@@ -635,25 +711,101 @@ namespace
       }
     }
 
+    const std::vector<KinematicBinning>& binnings = kinematic_binnings();
+    const int numberOfBinnings = static_cast<int>(binnings.size());
+    histograms.trackDistributions.resize(numberOfBinnings);
+    histograms.kinematicTransverseHistograms.resize(numberOfBinnings);
+    histograms.kinematicLongitudinalHistograms.resize(numberOfBinnings);
+    histograms.kinematicTransverseFits.resize(numberOfBinnings);
+    histograms.kinematicLongitudinalFits.resize(numberOfBinnings);
+    for(int binning = 0; binning < numberOfBinnings; ++binning)
+    {
+      const KinematicBinning& kinematic = binnings[binning];
+      const int bins = static_cast<int>(kinematic.edges.size()) - 1;
+      for(int input = 0; input < numberOfInputs; ++input)
+      {
+        TH1D* distribution = new TH1D(
+          Form("h_track_%s_in%d", kinematic.name, input), "", bins,
+          kinematic.edges.data());
+        distribution->SetDirectory(nullptr);
+        style_input_histogram(distribution, input);
+        histograms.trackDistributions[binning].push_back(distribution);
+      }
+      if(!kinematic.ownRows)
+      {
+        continue;
+      }
+
+      histograms.kinematicTransverseHistograms[binning].resize(
+        numberOfInputs);
+      histograms.kinematicLongitudinalHistograms[binning].resize(
+        numberOfInputs);
+      histograms.kinematicTransverseFits[binning].assign(
+        numberOfInputs, std::vector<ChipFitResult>(bins));
+      histograms.kinematicLongitudinalFits[binning].assign(
+        numberOfInputs, std::vector<ChipFitResult>(bins));
+      for(int input = 0; input < numberOfInputs; ++input)
+      {
+        for(int bin = 0; bin < bins; ++bin)
+        {
+          histograms.kinematicTransverseHistograms[binning][input].push_back(
+            make_vertex_histogram(
+              Form("h_vertex_%sbin%d_in%d_dca_xy", kinematic.name, bin,
+                   input),
+              "#minusDCA_{xy}", input));
+          histograms.kinematicLongitudinalHistograms[binning][input]
+            .push_back(make_vertex_histogram(
+              Form("h_vertex_%sbin%d_in%d_dca_z", kinematic.name, bin,
+                   input),
+              "#minusDCA_{z}", input));
+        }
+      }
+    }
+
     return histograms;
   }
 
   // Same selection as plot_fits_overlaid.C: both components finite and pT at
   // or above the cut (a non-finite pT fails the comparison). Phi bins are
   // kVertexPhiBins equal bins over [-pi, pi); in the CSV the phi-bin index is
-  // the chip id of the VERTEX rows.
-  void fill_vertex_histograms(
+  // the chip id of the VERTEX rows. The same tracks fill the track
+  // distributions and the pT, p and eta bins (kinematic_binnings()); p and
+  // eta need the optional track_eta branch. Returns whether it was there.
+  bool fill_vertex_histograms(
     TChain* trackNtp,
     int inputIndex,
+    const std::string& inputLabel,
     double minimumPtGeV,
     VertexHistograms& histograms)
   {
     const TAxis phiAxis(kVertexPhiBins, -TMath::Pi(), TMath::Pi());
+    const std::vector<KinematicBinning>& binnings = kinematic_binnings();
+    std::vector<TAxis> kinematicAxes;
+    for(const KinematicBinning& kinematic : binnings)
+    {
+      kinematicAxes.emplace_back(
+        static_cast<int>(kinematic.edges.size()) - 1,
+        kinematic.edges.data());
+    }
+
+    const bool hasEta = has_branch(trackNtp, "track_eta");
+    if(!hasEta)
+    {
+      std::cerr << "WARNING: track_ntp of '" << inputLabel
+                << "' has no track_eta; its p and eta bins stay empty."
+                << std::endl;
+    }
     TTreeReader reader(trackNtp);
     TTreeReaderValue<Float_t> transverseValue(reader, "residual_vertexX");
     TTreeReaderValue<Float_t> longitudinalValue(reader, "residual_vertexY");
     TTreeReaderValue<Float_t> phiValue(reader, "track_phi");
     TTreeReaderValue<Float_t> ptValue(reader, "track_pt");
+    std::unique_ptr<TTreeReaderValue<Float_t>> etaValue;
+    if(hasEta)
+    {
+      etaValue = std::make_unique<TTreeReaderValue<Float_t>>(
+        reader, "track_eta");
+    }
 
     while(reader.Next())
     {
@@ -666,6 +818,35 @@ namespace
 
       histograms.transverseHistograms[inputIndex]->Fill(*transverseValue);
       histograms.longitudinalHistograms[inputIndex]->Fill(*longitudinalValue);
+
+      // Same order as kinematic_binnings(): pT, p, eta, phi.
+      const double pt = *ptValue;
+      const double eta = etaValue
+        ? static_cast<double>(**etaValue)
+        : std::numeric_limits<double>::quiet_NaN();
+      const double values[] = {pt, pt * std::cosh(eta), eta, *phiValue};
+      for(std::size_t binning = 0; binning < binnings.size(); ++binning)
+      {
+        if(!std::isfinite(values[binning]))
+        {
+          continue;
+        }
+
+        // Tracks outside the edges land in the under/overflow.
+        histograms.trackDistributions[binning][inputIndex]->Fill(
+          values[binning]);
+        const int bin = kinematicAxes[binning].FindFixBin(values[binning]) - 1;
+        if(!binnings[binning].ownRows || bin < 0 ||
+           bin >= kinematicAxes[binning].GetNbins())
+        {
+          continue;
+        }
+        histograms.kinematicTransverseHistograms[binning][inputIndex][bin]
+          ->Fill(*transverseValue);
+        histograms.kinematicLongitudinalHistograms[binning][inputIndex][bin]
+          ->Fill(*longitudinalValue);
+      }
+
       if(!std::isfinite(*phiValue))
       {
         continue;
@@ -681,6 +862,24 @@ namespace
       histograms.longitudinalPhiHistograms[inputIndex][phiBin]->Fill(
         *longitudinalValue);
     }
+
+    for(std::size_t binning = 0; binning < binnings.size(); ++binning)
+    {
+      const TH1D* distribution =
+        histograms.trackDistributions[binning][inputIndex];
+      const double outside = distribution->GetBinContent(0) +
+        distribution->GetBinContent(distribution->GetNbinsX() + 1);
+      if(outside > 0.0)
+      {
+        const KinematicBinning& kinematic = binnings[binning];
+        std::cout << inputLabel << ": " << outside << " of "
+                  << distribution->GetEntries() << " tracks outside the "
+                  << kinematic.name << " bins [" << kinematic.edges.front()
+                  << ", " << kinematic.edges.back() << ")" << std::endl;
+      }
+    }
+
+    return hasEta;
   }
 
   void delete_histograms(std::vector<TH1D*>& histograms)
@@ -718,6 +917,22 @@ namespace
     for(auto& phiHistograms : vertexHistograms.longitudinalPhiHistograms)
     {
       delete_histograms(phiHistograms);
+    }
+    for(auto& distributions : vertexHistograms.trackDistributions)
+    {
+      delete_histograms(distributions);
+    }
+    for(auto* binnedHistograms :
+        {&vertexHistograms.kinematicTransverseHistograms,
+         &vertexHistograms.kinematicLongitudinalHistograms})
+    {
+      for(auto& inputHistograms : *binnedHistograms)
+      {
+        for(auto& binHistograms : inputHistograms)
+        {
+          delete_histograms(binHistograms);
+        }
+      }
     }
   }
 
@@ -991,6 +1206,27 @@ namespace
             kVertexFitRangeMm);
       }
     }
+
+    // pT, p and eta bins (the phi binning uses the phi fits above).
+    for(std::size_t binning = 0;
+        binning < vertexHistograms.kinematicTransverseHistograms.size();
+        ++binning)
+    {
+      const auto& transverse =
+        vertexHistograms.kinematicTransverseHistograms[binning];
+      const auto& longitudinal =
+        vertexHistograms.kinematicLongitudinalHistograms[binning];
+      for(std::size_t input = 0; input < transverse.size(); ++input)
+      {
+        for(std::size_t bin = 0; bin < transverse[input].size(); ++bin)
+        {
+          vertexHistograms.kinematicTransverseFits[binning][input][bin] =
+            fit_core_gaussian(transverse[input][bin], kVertexFitRangeMm);
+          vertexHistograms.kinematicLongitudinalFits[binning][input][bin] =
+            fit_core_gaussian(longitudinal[input][bin], kVertexFitRangeMm);
+        }
+      }
+    }
   }
 
   struct TruncatedMean
@@ -1139,7 +1375,9 @@ namespace
   // ---------------------------------------------------------------------------
 
   // chip is the chip/sensor id for MVTX/INTT; for VERTEX rows it is the
-  // track-phi bin (-1 = all tracks).
+  // track-phi bin (-1 = all tracks) or, for coord dca_*_vs_<variable>, the
+  // bin of that variable. binLow/binHigh are the edges of a VERTEX bin (NaN
+  // for chips and for chip = -1).
   void write_fit_row(
     std::ofstream& output,
     const InputSpec& input,
@@ -1147,9 +1385,11 @@ namespace
     int layer,
     int stave,
     int chip,
-    const char* coordinateName,
+    const std::string& coordinateName,
     const TH1D* histogram,
-    const ChipFitResult& fitResult)
+    const ChipFitResult& fitResult,
+    double binLow = std::numeric_limits<double>::quiet_NaN(),
+    double binHigh = std::numeric_limits<double>::quiet_NaN())
   {
     const TruncatedMean truncatedMean = truncated_mean(histogram);
     output << input.label << ',' << input.listfile << ','
@@ -1167,37 +1407,45 @@ namespace
            << histogram->GetBinContent(0) << ','
            << histogram->GetBinContent(histogram->GetNbinsX() + 1) << ','
            << fitResult.boxLength << ',' << fitResult.boxLengthError << ','
-           << fitResult.edgeSigma << ',' << fitResult.edgeSigmaError << '\n';
+           << fitResult.edgeSigma << ',' << fitResult.edgeSigmaError << ','
+           << binLow << ',' << binHigh << '\n';
   }
 
-  // Writes one vertex row per coordinate; returns the number of successful
-  // fits. phiBin (-1 = all tracks) is written as the chip id.
+  // Writes one vertex row per coordinate (dca_xy<coordSuffix> and
+  // dca_z<coordSuffix>); returns the number of successful fits. bin (the
+  // phi bin, -1 = all tracks, or the bin of a kinematic binning) is written
+  // as the chip id.
   int write_vertex_rows(
     std::ofstream& output,
     const InputSpec& input,
-    int phiBin,
+    int bin,
+    const std::string& coordSuffix,
+    double binLow,
+    double binHigh,
     const TH1D* transverseHistogram,
     const ChipFitResult& transverseFit,
     const TH1D* longitudinalHistogram,
     const ChipFitResult& longitudinalFit)
   {
     write_fit_row(
-      output, input, kVertexDetectorName, -1, -1, phiBin, "dca_xy",
-      transverseHistogram, transverseFit);
+      output, input, kVertexDetectorName, -1, -1, bin, "dca_xy" + coordSuffix,
+      transverseHistogram, transverseFit, binLow, binHigh);
     write_fit_row(
-      output, input, kVertexDetectorName, -1, -1, phiBin, "dca_z",
-      longitudinalHistogram, longitudinalFit);
+      output, input, kVertexDetectorName, -1, -1, bin, "dca_z" + coordSuffix,
+      longitudinalHistogram, longitudinalFit, binLow, binHigh);
     return (transverseFit.status == "ok") + (longitudinalFit.status == "ok");
   }
 
   // Writes residual_fits_<label>.csv per input, one row per
   // (layer, stave, chip, coordinate), plus the VERTEX rows when any input
-  // had track_ntp. Returns false if a file could not be written.
+  // had track_ntp (the p and eta rows only when any input had track_eta).
+  // Returns false if a file could not be written.
   bool write_csv_tables(
     const std::vector<InputSpec>& inputs,
     const StaveHistogramMap& staveHistograms,
     const VertexHistograms& vertexHistograms,
     bool writeVertexRows,
+    bool writeEtaRows,
     const char* outputDirectory)
   {
     gSystem->mkdir(outputDirectory, kTRUE);
@@ -1214,16 +1462,19 @@ namespace
         return false;
       }
 
-      // chip: chip/sensor id for MVTX/INTT, track-phi bin for VERTEX rows.
-      // The columns after trunc_mean_err_mm are new; compare_runs.py reads
-      // columns by name, so it ignores them.
+      // chip: chip/sensor id for MVTX/INTT; for VERTEX rows the track-phi
+      // bin (coord dca_xy/dca_z) or the pT, p or eta bin (coord
+      // dca_xy_vs_<variable>/dca_z_vs_<variable>), whose edges are bin_low
+      // and bin_high. The columns after trunc_mean_err_mm are new;
+      // compare_runs.py reads columns by name, so it ignores them (it
+      // carries bin_low/bin_high into the flags table).
       output << std::setprecision(8)
              << "label,listfile,detector,layer,stave,chip,coord,entries,"
                 "entries_in_fit_window,populated_bins,fit_status,mu_mm,"
                 "mu_err_mm,sigma_mm,sigma_err_mm,chi2,ndf,fit_low_mm,"
                 "fit_high_mm,trunc_mean_mm,trunc_mean_err_mm,fit_model,"
                 "n_underflow,n_overflow,box_length_mm,box_length_err_mm,"
-                "edge_sigma_mm,edge_sigma_err_mm\n";
+                "edge_sigma_mm,edge_sigma_err_mm,bin_low,bin_high\n";
 
       int rows = 0;
       int goodFits = 0;
@@ -1254,21 +1505,55 @@ namespace
       {
         // chip id = -1: all tracks; chip id = phiBin: one track-phi bin.
         goodFits += write_vertex_rows(
-          output, inputs[input], -1,
+          output, inputs[input], -1, "",
+          std::numeric_limits<double>::quiet_NaN(),
+          std::numeric_limits<double>::quiet_NaN(),
           vertexHistograms.transverseHistograms[input],
           vertexHistograms.transverseFits[input],
           vertexHistograms.longitudinalHistograms[input],
           vertexHistograms.longitudinalFits[input]);
         rows += 2;
+        const double phiBinWidth = 2.0 * TMath::Pi() / kVertexPhiBins;
         for(int phiBin = 0; phiBin < kVertexPhiBins; ++phiBin)
         {
           goodFits += write_vertex_rows(
-            output, inputs[input], phiBin,
+            output, inputs[input], phiBin, "",
+            -TMath::Pi() + phiBin * phiBinWidth,
+            -TMath::Pi() + (phiBin + 1) * phiBinWidth,
             vertexHistograms.transversePhiHistograms[input][phiBin],
             vertexHistograms.transversePhiFits[input][phiBin],
             vertexHistograms.longitudinalPhiHistograms[input][phiBin],
             vertexHistograms.longitudinalPhiFits[input][phiBin]);
           rows += 2;
+        }
+
+        // chip id = bin of track pT, p or eta (coord dca_*_vs_<variable>).
+        const std::vector<KinematicBinning>& binnings = kinematic_binnings();
+        for(std::size_t binning = 0; binning < binnings.size(); ++binning)
+        {
+          const KinematicBinning& kinematic = binnings[binning];
+          if(!kinematic.ownRows || (kinematic.needsEta && !writeEtaRows))
+          {
+            continue;
+          }
+
+          const std::string coordSuffix =
+            std::string("_vs_") + kinematic.name;
+          for(int bin = 0;
+              bin < static_cast<int>(kinematic.edges.size()) - 1; ++bin)
+          {
+            goodFits += write_vertex_rows(
+              output, inputs[input], bin, coordSuffix,
+              kinematic.edges[bin], kinematic.edges[bin + 1],
+              vertexHistograms.kinematicTransverseHistograms
+                [binning][input][bin],
+              vertexHistograms.kinematicTransverseFits[binning][input][bin],
+              vertexHistograms.kinematicLongitudinalHistograms
+                [binning][input][bin],
+              vertexHistograms.kinematicLongitudinalFits
+                [binning][input][bin]);
+            rows += 2;
+          }
         }
       }
 
@@ -2371,6 +2656,429 @@ namespace
     draw_page_title(canvas, pageTitleHeight, title);
     print_and_delete_page(canvas, outputPdf, outputPng, ownedObjects);
   }
+
+  // ---------------------------------------------------------------------------
+  // Track-kinematic pages
+  // ---------------------------------------------------------------------------
+
+  TString kinematic_axis_title(const KinematicBinning& kinematic)
+  {
+    TString title = Form("track %s", kinematic.symbol);
+    if(*kinematic.unit != '\0')
+    {
+      title += Form(" [%s]", kinematic.unit);
+    }
+    return title;
+  }
+
+  // Per-bin fit results of one binning, coordinate and input versus the bin
+  // centre (x error: half the bin width), as make_stavechip_graphs does per
+  // chip: only bins with fit_status ok get a point; populatedChips counts
+  // the bins with any entry.
+  StaveChipGraphs make_kinematic_graphs(
+    const std::vector<TH1D*>& binHistograms,
+    const std::vector<ChipFitResult>& binFits,
+    const std::vector<double>& edges,
+    int inputIndex,
+    const TString& name)
+  {
+    StaveChipGraphs graphs;
+    graphs.mean = new TGraphErrors();
+    graphs.sigma = new TGraphErrors();
+    graphs.mean->SetName(name + "_mean");
+    graphs.sigma->SetName(name + "_sigma");
+    for(std::size_t bin = 0; bin < binHistograms.size(); ++bin)
+    {
+      if(binHistograms[bin]->GetEntries() <= 0.0)
+      {
+        continue;
+      }
+
+      ++graphs.populatedChips;
+      const ChipFitResult& fit = binFits[bin];
+      if(fit.status != "ok")
+      {
+        continue;
+      }
+
+      const double x = 0.5 * (edges[bin] + edges[bin + 1]);
+      const double halfWidth = 0.5 * (edges[bin + 1] - edges[bin]);
+      const int point = graphs.mean->GetN();
+      graphs.mean->SetPoint(point, x, fit.mean);
+      graphs.mean->SetPointError(point, halfWidth, fit.meanError);
+      graphs.sigma->SetPoint(point, x, fit.sigma);
+      graphs.sigma->SetPointError(point, halfWidth, fit.sigmaError);
+    }
+
+    for(TGraphErrors* graph : {graphs.mean, graphs.sigma})
+    {
+      graph->SetLineColor(input_color(inputIndex));
+      graph->SetMarkerColor(input_color(inputIndex));
+      graph->SetMarkerStyle(input_marker_style(inputIndex));
+      graph->SetMarkerSize(0.8);
+    }
+
+    return graphs;
+  }
+
+  // Track distributions, one per input, in the current pad, each normalised
+  // to unit area over the bins and divided by the bin width, so that bins of
+  // different width compare. The legend gives the tracks in the bins and
+  // those outside them (the under/overflow).
+  void draw_track_distribution_panel(
+    const std::vector<TH1D*>& distributions,
+    const std::vector<InputSpec>& inputs,
+    const KinematicBinning& kinematic,
+    bool drawHistogramsAsMarkers,
+    std::vector<TObject*>& ownedObjects)
+  {
+    constexpr double leftMargin = 0.20;
+    constexpr double bottomMargin = 0.13;
+    constexpr double topMargin = 0.11;
+    gPad->SetLeftMargin(leftMargin);
+    gPad->SetRightMargin(0.05);
+    gPad->SetBottomMargin(bottomMargin);
+    gPad->SetTopMargin(topMargin);
+
+    const int numberOfInputs = static_cast<int>(distributions.size());
+    std::vector<TH1D*> displayHistograms;
+    double maximum = 0.0;
+    for(const TH1D* distribution : distributions)
+    {
+      TH1D* displayHistogram = static_cast<TH1D*>(distribution->Clone(
+        Form("%s_display", distribution->GetName())));
+      displayHistogram->SetDirectory(nullptr);
+      ownedObjects.push_back(displayHistogram);
+      displayHistogram->Sumw2();
+      // Integral() leaves out the under/overflow (tracks outside the bins).
+      const double integral = displayHistogram->Integral();
+      if(integral > 0.0)
+      {
+        displayHistogram->Scale(1.0 / integral, "width");
+      }
+      for(int bin = 1; bin <= displayHistogram->GetNbinsX(); ++bin)
+      {
+        maximum = std::max(maximum, displayHistogram->GetBinContent(bin) +
+                                      displayHistogram->GetBinError(bin));
+      }
+      displayHistograms.push_back(displayHistogram);
+    }
+
+    // Leave headroom so the tallest curve stays below the legend.
+    constexpr double legendTop = 0.88;
+    constexpr double legendRowHeight = 0.065;
+    const double legendBottom = legendTop - legendRowHeight * numberOfInputs;
+    const double frameHeight = 1.0 - topMargin - bottomMargin;
+    const double usableFraction = std::max(
+      0.3, (legendBottom - 0.02 - bottomMargin) / frameHeight);
+    TH1D* first = displayHistograms.front();
+    first->SetMinimum(0.0);
+    first->SetMaximum(maximum > 0.0 ? maximum / usableFraction : 1.0);
+    first->GetXaxis()->SetTitle(kinematic_axis_title(kinematic).Data());
+    first->GetYaxis()->SetTitle(
+      *kinematic.unit != '\0'
+        ? Form("fraction of tracks per %s", kinematic.unit)
+        : Form("fraction of tracks per unit %s", kinematic.symbol));
+    first->GetYaxis()->SetTitleOffset(1.6);
+
+    const TString drawOption = drawHistogramsAsMarkers ? "P" : "HIST";
+    for(int input = 0; input < numberOfInputs; ++input)
+    {
+      displayHistograms[input]->Draw(
+        input == 0 ? drawOption : drawOption + " same");
+    }
+
+    TLegend* legend = new TLegend(
+      leftMargin + 0.02, legendBottom, 0.94, legendTop);
+    ownedObjects.push_back(legend);
+    legend->SetBorderSize(0);
+    legend->SetFillStyle(0);
+    legend->SetTextFont(42);
+    legend->SetTextSize(0.036);
+    legend->SetMargin(0.10);
+    for(int input = 0; input < numberOfInputs; ++input)
+    {
+      const TH1D* distribution = distributions[input];
+      const double outside = distribution->GetBinContent(0) +
+        distribution->GetBinContent(distribution->GetNbinsX() + 1);
+      TString entryText = Form(
+        "%s: %.0f tracks in the bins", inputs[input].label.c_str(),
+        distribution->Integral());
+      if(outside > 0.0)
+      {
+        entryText += Form(", %.0f outside", outside);
+      }
+      legend->AddEntry(displayHistograms[input], entryText.Data(),
+                       drawHistogramsAsMarkers ? "p" : "l");
+    }
+    legend->Draw();
+
+    TLatex label;
+    label.SetNDC();
+    label.SetTextFont(42);
+    label.SetTextSize(0.052);
+    label.DrawLatex(leftMargin + 0.03, 0.90,
+                    Form("Track %s distribution", kinematic.symbol));
+  }
+
+  // Share of the tracks in each bin (bin count / tracks in all bins) of
+  // every further input divided by that share in the first input, with the
+  // Poisson errors of both counts. This is the quantity that the entries
+  // test of compare_runs compares with --entries-normalization detector.
+  void draw_share_ratio_panel(
+    const std::vector<TH1D*>& distributions,
+    const std::vector<InputSpec>& inputs,
+    const KinematicBinning& kinematic,
+    std::vector<TObject*>& ownedObjects)
+  {
+    constexpr double leftMargin = 0.20;
+    constexpr double bottomMargin = 0.13;
+    constexpr double topMargin = 0.11;
+    gPad->SetGrid(1, 1);
+    gPad->SetLeftMargin(leftMargin);
+    gPad->SetRightMargin(0.05);
+    gPad->SetBottomMargin(bottomMargin);
+    gPad->SetTopMargin(topMargin);
+
+    const int numberOfInputs = static_cast<int>(distributions.size());
+    const TH1D* reference = distributions.front();
+    const double referenceTotal = reference->Integral();
+    std::vector<TGraphErrors*> graphs;
+    double low = 1.0;
+    double high = 1.0;
+    for(int input = 1; input < numberOfInputs; ++input)
+    {
+      const TH1D* distribution = distributions[input];
+      const double total = distribution->Integral();
+      TGraphErrors* graph = new TGraphErrors();
+      ownedObjects.push_back(graph);
+      for(int bin = 1; bin <= distribution->GetNbinsX(); ++bin)
+      {
+        const double referenceCount = reference->GetBinContent(bin);
+        const double count = distribution->GetBinContent(bin);
+        if(referenceCount <= 0.0 || count <= 0.0 || referenceTotal <= 0.0 ||
+           total <= 0.0)
+        {
+          continue;
+        }
+
+        const double ratio =
+          (count / total) / (referenceCount / referenceTotal);
+        const double error =
+          ratio * std::sqrt(1.0 / count + 1.0 / referenceCount);
+        const int point = graph->GetN();
+        graph->SetPoint(point, distribution->GetBinCenter(bin), ratio);
+        graph->SetPointError(
+          point, 0.5 * distribution->GetBinWidth(bin), error);
+        low = std::min(low, ratio - error);
+        high = std::max(high, ratio + error);
+      }
+      graph->SetLineColor(input_color(input));
+      graph->SetMarkerColor(input_color(input));
+      graph->SetMarkerStyle(input_marker_style(input));
+      graph->SetMarkerSize(0.8);
+      graphs.push_back(graph);
+    }
+    const double margin = 0.1 * std::max(high - low, 0.1);
+    low = std::max(0.0, low - margin);
+    high += margin;
+
+    constexpr double legendTop = 0.88;
+    constexpr double legendRowHeight = 0.065;
+    const double legendBottom =
+      legendTop - legendRowHeight * std::max(numberOfInputs, 2);
+    const double frameHeight = 1.0 - topMargin - bottomMargin;
+    const double usableFraction = std::max(
+      0.3, (legendBottom - 0.02 - bottomMargin) / frameHeight);
+    const double xLow = kinematic.edges.front();
+    const double xHigh = kinematic.edges.back();
+    // The frame is owned by the pad.
+    TH1F* frame = gPad->DrawFrame(
+      xLow, low, xHigh, low + (high - low) / usableFraction);
+    frame->GetXaxis()->SetTitle(kinematic_axis_title(kinematic).Data());
+    frame->GetYaxis()->SetTitle(Form(
+      "share of tracks / share in %s", inputs.front().label.c_str()));
+    frame->GetXaxis()->SetTitleSize(0.055);
+    frame->GetYaxis()->SetTitleSize(0.055);
+    frame->GetXaxis()->SetLabelSize(0.045);
+    frame->GetYaxis()->SetLabelSize(0.045);
+    frame->GetYaxis()->SetTitleOffset(1.6);
+
+    TLine* unity = new TLine(xLow, 1.0, xHigh, 1.0);
+    ownedObjects.push_back(unity);
+    unity->SetLineColor(input_color(0));
+    unity->SetLineStyle(2);
+    unity->Draw();
+    for(TGraphErrors* graph : graphs)
+    {
+      if(graph->GetN() > 0)
+      {
+        graph->Draw("P");
+      }
+    }
+
+    TLegend* legend = new TLegend(
+      leftMargin + 0.02, legendBottom, 0.94, legendTop);
+    ownedObjects.push_back(legend);
+    legend->SetBorderSize(0);
+    legend->SetFillStyle(0);
+    legend->SetTextFont(42);
+    legend->SetTextSize(0.036);
+    legend->SetMargin(0.10);
+    legend->AddEntry(unity, Form("%s (reference)",
+                                 inputs.front().label.c_str()), "l");
+    if(graphs.empty())
+    {
+      legend->AddEntry(static_cast<TObject*>(nullptr),
+                       "needs a second input", "");
+    }
+    for(std::size_t index = 0; index < graphs.size(); ++index)
+    {
+      legend->AddEntry(graphs[index], inputs[index + 1].label.c_str(), "lp");
+    }
+    legend->Draw();
+
+    TLatex label;
+    label.SetNDC();
+    label.SetTextFont(42);
+    label.SetTextSize(0.052);
+    label.DrawLatex(leftMargin + 0.03, 0.90, "Share of tracks per bin");
+  }
+
+  // One page per track variable (pT, p, eta, phi): the track distribution
+  // (top left), its share per bin relative to the first input (bottom
+  // left), and the per-bin Gaussian mu (top) and sigma (bottom) of -DCA_xy
+  // (middle) and -DCA_z (right). The points are the fits written to the CSV:
+  // the dca_*_vs_<variable> rows, or for phi the dca_xy/dca_z phi-bin rows.
+  void draw_kinematic_page(
+    int binningIndex,
+    const VertexHistograms& histograms,
+    const std::vector<InputSpec>& inputs,
+    double minimumPtGeV,
+    bool drawHistogramsAsMarkers,
+    PdfOutput& outputPdf)
+  {
+    const KinematicBinning& kinematic = kinematic_binnings()[binningIndex];
+    const int numberOfInputs = static_cast<int>(inputs.size());
+    std::vector<TObject*> ownedObjects;
+    // Wider than tall, so the page fits the landscape PDF (see PdfOutput).
+    TCanvas* canvas = new TCanvas(
+      Form("c_vertex_vs_%s", kinematic.name),
+      Form("Tracks and track-to-vertex residuals vs track %s",
+           kinematic.symbol),
+      1800, 1000);
+    canvas->Divide(3, 2, 0.001, 0.001);
+    constexpr double pageTitleHeight = 0.055;
+    reserve_page_title_space(canvas, 6, pageTitleHeight);
+
+    const std::vector<TH1D*>& distributions =
+      histograms.trackDistributions[binningIndex];
+    canvas->cd(1);
+    draw_track_distribution_panel(
+      distributions, inputs, kinematic, drawHistogramsAsMarkers,
+      ownedObjects);
+    canvas->cd(4);
+    draw_share_ratio_panel(distributions, inputs, kinematic, ownedObjects);
+
+    const TString xTitle = kinematic_axis_title(kinematic);
+    const double xLow = kinematic.edges.front();
+    const double xHigh = kinematic.edges.back();
+    const TString fitHeader = Form(
+      "Core Gaussian: seed #pm%g mm, refit #mu #pm %g#sigma",
+      kVertexFitRangeMm, kCoreFitSigmaWindow);
+    for(const bool isLongitudinal : {false, true})
+    {
+      const char* coordinateName = isLongitudinal ? "dca_z" : "dca_xy";
+      const char* residualLabel =
+        isLongitudinal ? "#minusDCA_{z}" : "#minusDCA_{xy}";
+      std::vector<TGraphErrors*> meanGraphs;
+      std::vector<TGraphErrors*> sigmaGraphs;
+      std::vector<int> populatedBins;
+      for(int input = 0; input < numberOfInputs; ++input)
+      {
+        const std::vector<TH1D*>& binHistograms = kinematic.ownRows
+          ? (isLongitudinal
+               ? histograms.kinematicLongitudinalHistograms
+                   [binningIndex][input]
+               : histograms.kinematicTransverseHistograms
+                   [binningIndex][input])
+          : (isLongitudinal ? histograms.longitudinalPhiHistograms[input]
+                            : histograms.transversePhiHistograms[input]);
+        const std::vector<ChipFitResult>& binFits = kinematic.ownRows
+          ? (isLongitudinal
+               ? histograms.kinematicLongitudinalFits[binningIndex][input]
+               : histograms.kinematicTransverseFits[binningIndex][input])
+          : (isLongitudinal ? histograms.longitudinalPhiFits[input]
+                            : histograms.transversePhiFits[input]);
+        const StaveChipGraphs graphs = make_kinematic_graphs(
+          binHistograms, binFits, kinematic.edges, input,
+          Form("g_vertex_%s_in%d_%s", kinematic.name, input,
+               coordinateName));
+        ownedObjects.push_back(graphs.mean);
+        ownedObjects.push_back(graphs.sigma);
+        meanGraphs.push_back(graphs.mean);
+        sigmaGraphs.push_back(graphs.sigma);
+        populatedBins.push_back(graphs.populatedChips);
+      }
+
+      const int column = isLongitudinal ? 3 : 2;
+      canvas->cd(column);
+      draw_stavechip_summary_pad(
+        meanGraphs, populatedBins, inputs, false, SummaryFit::none,
+        kVertexDisplayRangeMm, fitHeader, xLow, xHigh, std::vector<double>(),
+        "bins",
+        Form("h_frame_vertex_%s_%s_mean", kinematic.name, coordinateName),
+        xTitle, Form("Gaussian #mu of %s [mm]", residualLabel),
+        ownedObjects);
+      // The width can reach a few hundred um at low pT, so its display
+      // range is the full histogram range.
+      canvas->cd(column + 3);
+      draw_stavechip_summary_pad(
+        sigmaGraphs, populatedBins, inputs, true, SummaryFit::none,
+        kVertexHistogramRangeMm, fitHeader, xLow, xHigh,
+        std::vector<double>(), "bins",
+        Form("h_frame_vertex_%s_%s_sigma", kinematic.name, coordinateName),
+        xTitle, Form("Gaussian #sigma of %s [mm]", residualLabel),
+        ownedObjects);
+    }
+
+    TString title = Form("Tracks and track-to-vertex residuals vs track %s",
+                         kinematic.symbol);
+    if(minimumPtGeV > 0.0)
+    {
+      title += Form(" (p_{T} #geq %g GeV/c)", minimumPtGeV);
+    }
+    draw_page_title(canvas, pageTitleHeight, title);
+    print_and_delete_page(
+      canvas, outputPdf, Form("vertex_dca_vs_%s.png", kinematic.name),
+      ownedObjects);
+  }
+
+  // One page per track variable (without track_eta in any input, no p and
+  // eta pages); returns the number of pages.
+  int draw_kinematic_pages(
+    const VertexHistograms& histograms,
+    const std::vector<InputSpec>& inputs,
+    double minimumPtGeV,
+    bool hasEta,
+    bool drawHistogramsAsMarkers,
+    PdfOutput& outputPdf)
+  {
+    const std::vector<KinematicBinning>& binnings = kinematic_binnings();
+    int pages = 0;
+    for(std::size_t binning = 0; binning < binnings.size(); ++binning)
+    {
+      if(binnings[binning].needsEta && !hasEta)
+      {
+        continue;
+      }
+      draw_kinematic_page(
+        static_cast<int>(binning), histograms, inputs, minimumPtGeV,
+        drawHistogramsAsMarkers, outputPdf);
+      ++pages;
+    }
+    return pages;
+  }
 }
 
 // Fills, fits and writes the residuals of every populated MVTX and INTT
@@ -2386,6 +3094,15 @@ namespace
 //   gets detector=VERTEX rows (layer = stave = -1, coord = dca_xy or dca_z).
 //   Their chip id is the track-phi bin: chip = -1 for the integrated
 //   distribution and chip = 0..13 for the phi bins over [-pi, pi).
+//   The same tracks are also binned in track pT, p (= pT cosh eta, needs
+//   track_eta) and eta: coord dca_xy_vs_<variable> / dca_z_vs_<variable>
+//   with <variable> = pt, p or eta, chip = bin (pT and p: 10 bins with edges
+//   0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.75, 1, 1.5, 3, 5.5 GeV/c; eta: 14 bins over
+//   [-1.5, 1.5]). bin_low / bin_high hold the edges of every VERTEX bin
+//   (phi bins included) and are NaN for the other rows. Tracks outside the
+//   edges go in no bin; their number is printed. If no input has
+//   track_eta, the p and eta rows are not written; an input without it
+//   among inputs with it gets low_stats p and eta rows.
 //   Chip residuals are filled over a histogram range wider than the plotted
 //   range (MVTX +-0.5 mm; INTT r-phi +-3 mm, z +-40 mm); n_underflow and
 //   n_overflow count the entries outside it, and a distribution with more
@@ -2404,9 +3121,10 @@ namespace
 // makePlots: writes <outputPdf without .pdf>_<label1>_<label2>....pdf (or
 //   <outputPdf without .pdf>_longfilelist.pdf for names over 200
 //   characters; PNG names carry no labels) with two pages per populated stave
-//   (local r-phi and local Z) and, last, a track-to-vertex residual page with
+//   (local r-phi and local Z), then a track-to-vertex residual page with
 //   <-DCA> vs track phi (with the A*sin(phi - phi0) + c fit for -DCA_xy) and
-//   the -DCA distributions. Each panel overlays one curve per input. With
+//   the -DCA distributions, and last the track-kinematics pages
+//   (drawKinematicPages). Each panel overlays one curve per input. With
 //   includeGaussianFit the legend shows the same fit that is written to the
 //   CSV.
 // savePngs: with makePlots, also writes every PDF page as a PNG into the
@@ -2424,7 +3142,12 @@ namespace
 //   "pol1" (straight line), one per layer and input over all staves,
 //   weighted by the per-chip fit errors of the chips inside the display
 //   range. The parameters (um) and chi2/ndf are listed in the legend.
-// vertexMinimumPtGeV: minimum track pT for the track-to-vertex residuals.
+// vertexMinimumPtGeV: minimum track pT for the track-to-vertex residuals
+//   (and so for the pT, p and eta bins and the track distributions).
+// drawKinematicPages: with makePlots and track_ntp, ends the PDF with one
+//   page per track variable (pT, p, eta, phi): the track distribution, the
+//   share of tracks per bin relative to the first input, and the Gaussian mu
+//   and sigma of -DCA_xy and -DCA_z per bin (the CSV fits).
 void plot_fits_overlaid_stavechip(
   //const char* listfile = "ntuple_list.txt",
   const char* listfiles = "filelist1.txt:Iter1, filelist2.txt:Iter2",
@@ -2439,7 +3162,8 @@ void plot_fits_overlaid_stavechip(
   bool drawStaveChipSummary = true,
   bool fitSummary = true,
   const char* staveChipFit = "pol0",
-  bool savePngs = false)
+  bool savePngs = false,
+  bool drawKinematicPages = true)
 {
   gROOT->SetBatch(kTRUE);
   gStyle->SetOptStat(0);
@@ -2491,6 +3215,7 @@ void plot_fits_overlaid_stavechip(
   // gets an (empty) legend entry and low_stats VERTEX rows.
   VertexHistograms vertexHistograms = make_vertex_histograms(numberOfInputs);
   int inputsWithVertexResiduals = 0;
+  int inputsWithEta = 0;
   for(int input = 0; input < numberOfInputs; ++input)
   {
     std::cout << "Input " << input << " (" << inputs[input].label << "): "
@@ -2512,8 +3237,9 @@ void plot_fits_overlaid_stavechip(
     if(load_ntuple_chain(&trackNtp, inputs[input].listfile.c_str()) &&
        has_required_vertex_branches(&trackNtp))
     {
-      fill_vertex_histograms(
-        &trackNtp, input, vertexMinimumPtGeV, vertexHistograms);
+      inputsWithEta += fill_vertex_histograms(
+        &trackNtp, input, inputs[input].label, vertexMinimumPtGeV,
+        vertexHistograms);
       ++inputsWithVertexResiduals;
     }
     else
@@ -2524,6 +3250,13 @@ void plot_fits_overlaid_stavechip(
     }
   }
   const bool hasVertexResiduals = inputsWithVertexResiduals > 0;
+  // Without track_eta in any input there are no p and eta rows or pages.
+  const bool hasEtaBins = inputsWithEta > 0;
+  if(hasVertexResiduals && !hasEtaBins)
+  {
+    std::cerr << "WARNING: no input has track_eta; no p or eta rows or "
+                 "pages were written." << std::endl;
+  }
 
   // One set of fits feeds the CSV, the plot legends and the summary pages.
   if(writeToCsv ||
@@ -2559,7 +3292,8 @@ void plot_fits_overlaid_stavechip(
 
   if(writeToCsv &&
      (!write_csv_tables(inputs, histogramMap, vertexHistograms,
-                        hasVertexResiduals, csvOutputDirectory) ||
+                        hasVertexResiduals, hasEtaBins,
+                        csvOutputDirectory) ||
       (hasVertexResiduals &&
        !write_phi_modulation_tables(
          inputs, vertexHistograms, csvOutputDirectory))))
@@ -2596,6 +3330,13 @@ void plot_fits_overlaid_stavechip(
         drawHistogramsAsMarkers, normalizeToUnitArea, pdfOutput,
         "vertex_residual_fits.png");
     }
+    int kinematicPages = 0;
+    if(hasVertexResiduals && drawKinematicPages)
+    {
+      kinematicPages = draw_kinematic_pages(
+        vertexHistograms, inputs, vertexMinimumPtGeV, hasEtaBins,
+        drawHistogramsAsMarkers, pdfOutput);
+    }
 
     if(pdfOutput.isOpen)
     {
@@ -2622,6 +3363,12 @@ void plot_fits_overlaid_stavechip(
       std::cout << "Wrote 1 track-to-vertex residual page from "
                 << inputsWithVertexResiduals << " of " << numberOfInputs
                 << " input list(s) to " << pdfPath << std::endl;
+    }
+    if(kinematicPages > 0)
+    {
+      std::cout << "Wrote " << kinematicPages << " track-kinematics pages ("
+                << (hasEtaBins ? "pT, p, eta, phi" : "pT, phi") << ") to "
+                << pdfPath << std::endl;
     }
   }
 

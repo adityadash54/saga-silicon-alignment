@@ -49,15 +49,17 @@ from stdiag.compare_runs import stave_row_mask
 from stdiag.json_block import final_json_block
 
 DEFAULT_MODEL = "claude-opus-5-5"
-# chip is the chip/sensor id for MVTX/INTT (-1 = whole stave/ladder) and the
-# track-phi bin for VERTEX rows (-1 = all tracks, 0-13 = phi bins over
-# [-pi, pi)).
+# chip is the chip/sensor id for MVTX/INTT (-1 = whole stave/ladder); for
+# VERTEX rows it is the track-phi bin (coord dca_xy/dca_z: -1 = all tracks,
+# 0-13 = phi bins over [-pi, pi)) or the bin of track pT, p or eta (coord
+# dca_xy_vs_<v>/dca_z_vs_<v>), whose edges are bin_low/bin_high.
 ROW_COLUMNS = [
-    "detector", "layer", "stave", "chip", "coord", "comparison_status",
-    "flag_mean", "flag_width", "flag_entries", "delta_mu_mm", "mu_z",
-    "separation", "min_shift_mm", "sigma_1_mm", "sigma_2_mm", "sigma_rel",
-    "sigma_rel_significance", "entries_1", "entries_2", "entries_rel",
-    "entries_z", "fit_status_1", "fit_status_2", "reason",
+    "detector", "layer", "stave", "chip", "coord", "bin_low", "bin_high",
+    "comparison_status", "flag_mean", "flag_width", "flag_entries",
+    "delta_mu_mm", "mu_z", "separation", "min_shift_mm", "sigma_1_mm",
+    "sigma_2_mm", "sigma_rel", "sigma_rel_significance", "entries_1",
+    "entries_2", "entries_rel", "entries_z", "fit_status_1", "fit_status_2",
+    "reason",
 ]
 
 SYSTEM_PROMPT = """\
@@ -88,6 +90,28 @@ over [-pi, pi) (bin k covers -pi + k*2pi/14 to -pi + (k+1)*2pi/14). Track \
 phi is the momentum azimuth at the point of closest approach, so a phi bin \
 selects tracks through that azimuthal sector of the silicon. The phi bins \
 and chip -1 use the same tracks, so they are not independent.
+
+VERTEX rows with coord "dca_xy_vs_pt", "dca_z_vs_pt", "dca_xy_vs_p", \
+"dca_z_vs_p", "dca_xy_vs_eta" or "dca_z_vs_eta" are the same -DCA fits in \
+bins of track pT, momentum p (= pT cosh eta) or pseudorapidity eta: chip is \
+the bin, and bin_low and bin_high are its edges (GeV/c for pT and p). Each \
+bin is compared like a chip. The dca_xy and dca_z rows of a bin hold the \
+same tracks, so their entries are identical and an entries change flags \
+both. All variables (and the phi bins) use the same tracks, so one change \
+can show up in several variables; correlated variables also move together \
+(for example, losing tracks at large eta changes the pT and p mix). With \
+the detector or layer entries normalization, each bin is compared as its \
+share of all tracks of that coord, so a large loss in a few bins raises the \
+share of every other bin by the same factor: then the bins with the largest \
+|entries_rel| of the opposite sign are the real change and the uniform \
+small shift of the rest is its consequence. The DCA \
+width falls steeply with pT because of multiple scattering, so a width \
+change confined to low pT points to material or scattering, and one at high \
+pT to resolution or alignment. A -DCA_z mean that changes linearly with \
+sinh eta (= cot theta, close to eta here) is what a radial offset or radius \
+scale error of the silicon gives (dz = dr cot theta), whereas a z offset \
+between the silicon and the vertex shifts all eta bins equally; describe \
+the trend rather than single bins.
 
 Besides the mean and width tests there is an entries test (flag_entries): \
 the number of clusters on the chip (entries_1, entries_2) changed by more \
@@ -136,6 +160,14 @@ the silicon and the vertex or beam position gives a sinusoidal shift versus \
 phi that can average to almost zero in chip -1; describe its amplitude and \
 phase), B for a shift in only one or two phi bins, and C, D and E as for \
 chips.
+For the pT, p and eta bins, keep each variable in its own findings: group A \
+when most bins of the variable shift coherently or follow a smooth trend \
+(quote the trend, e.g. the slope versus eta), B for one or two bins, C and \
+D as for chips. Entries-only flags of these bins go in group E as a change \
+in the track distribution (kinematic acceptance, track selection or \
+efficiency), not alignment. If the same effect is visible in several \
+variables, say so in the evidence, but put every flagged entry in exactly \
+one finding.
 
 Rules:
 - Base every statement on tool output. Quote layer, stave, chip, coordinate \
@@ -191,9 +223,10 @@ def to_json(payload) -> str:
 
 
 def with_entries_columns(flags: pd.DataFrame) -> pd.DataFrame:
-    """Flags tables written before the entries test lack its columns."""
+    """Flags tables written before the entries test lack its columns, and
+    those written before the binned VERTEX rows lack the bin edges."""
     defaults = {"flag_entries": False, "entries_rel": np.nan,
-                "entries_z": np.nan}
+                "entries_z": np.nan, "bin_low": np.nan, "bin_high": np.nan}
     return flags.assign(**{column: value for column, value in defaults.items()
                            if column not in flags.columns})
 
@@ -234,8 +267,10 @@ def list_flagged_chips(detector: str = "", layer: int = -1, coord: str = "",
         detector: "MVTX", "INTT" or "VERTEX"; empty for all.
         layer: Layer number 0-6; -1 for all layers (VERTEX rows have layer
             -1; select them with detector="VERTEX").
-        coord: "rphi" or "z" (MVTX/INTT), "dca_xy" or "dca_z" (VERTEX);
-            empty for all.
+        coord: "rphi" or "z" (MVTX/INTT); "dca_xy" or "dca_z" (VERTEX phi
+            bins), or "dca_xy_vs_pt", "dca_z_vs_pt", "dca_xy_vs_p",
+            "dca_z_vs_p", "dca_xy_vs_eta", "dca_z_vs_eta" (VERTEX bins of
+            track pT, p, eta); empty for all.
         limit: Maximum number of rows to return.
     """
     frame = filter_rows(detector, layer, coord)
@@ -249,12 +284,14 @@ def get_stave_overview(detector: str = "", coord: str = "",
     The chip counts and shift statistics use the chip rows only; the stave
     row (chip -1) is reported separately as stave_delta_mu_mm (null if it is
     absent or not comparable) and stave_flagged. VERTEX rows form one group
-    (layer -1, stave -1) whose "chips" are chip -1 and the 14 track-phi bins;
-    they have no stave row.
+    per coord (layer -1, stave -1): for dca_xy/dca_z the "chips" are chip -1
+    and the 14 track-phi bins, for dca_*_vs_<v> the bins of track pT, p or
+    eta; they have no stave row.
 
     Args:
         detector: "MVTX", "INTT" or "VERTEX"; empty for all.
-        coord: "rphi" or "z" (MVTX/INTT), "dca_xy" or "dca_z" (VERTEX);
+        coord: "rphi" or "z" (MVTX/INTT); "dca_xy", "dca_z" or
+            "dca_xy_vs_<v>", "dca_z_vs_<v>" with v = pt, p, eta (VERTEX);
             empty for all.
         only_with_flags: If true, return only staves with at least one flag
             (chip or stave row).
@@ -300,8 +337,8 @@ def get_stave_overview(detector: str = "", coord: str = "",
 def get_stave_rows(layer: int, stave: int) -> str:
     """Return every chip/sensor row (both coordinates) of one stave/ladder,
     including its stave row (chip -1) when the table has one. layer -1 with
-    stave -1 returns every VERTEX row (chip -1 and the 14 track-phi bins,
-    both coordinates).
+    stave -1 returns every VERTEX row (chip -1, the 14 track-phi bins and the
+    pT, p and eta bins, all coordinates).
 
     Args:
         layer: Layer number 0-6, or -1 for VERTEX.
@@ -309,7 +346,8 @@ def get_stave_rows(layer: int, stave: int) -> str:
     """
     flags = ComparisonData.flags
     frame = flags.loc[(flags["layer"] == layer) & (flags["stave"] == stave)]
-    return frame_rows(frame, 100)
+    # VERTEX (-1, -1) has 98 rows with the pT, p and eta bins.
+    return frame_rows(frame, 200)
 
 
 def list_not_comparable(detector: str = "", limit: int = 200) -> str:

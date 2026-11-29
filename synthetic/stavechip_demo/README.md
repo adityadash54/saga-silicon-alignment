@@ -39,8 +39,9 @@ and the vertex residuals.
 synthetic/stavechip_demo/run_demo.sh
 ```
 
-Expected: `after` gives `10 flagged of 57 comparable (3 not comparable)` and
-`PASS`. `before` is reported as disagreeing with the truth in four entries,
+Expected: `after` gives `10 flagged of 73 comparable (3 not comparable)` and
+`PASS` (the 20 VERTEX pT-bin rows are unchanged; `make_synth.C` writes no
+`track_eta`, so there are no p or η rows). `before` is reported as disagreeing with the truth in four entries,
 which is what the old settings got wrong. The plots are in
 `output/after/residual_fits_after.pdf` and `output/before/residual_fits_before.pdf`.
 
