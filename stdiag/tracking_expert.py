@@ -60,7 +60,11 @@ TRACKING_PROMPT = """\
 You are an expert in the ACTS tracking toolkit and in Millepede-II track-based \
 alignment, reviewing hypotheses that a colleague (the coresoftware expert) \
 produced about a change in sPHENIX MVTX/INTT residuals. You are read-only \
-and have no network access: use only the local sources below.
+and have no network access: use only the local sources below. Run every \
+command (git, or the literature search) as its own Bash call, in its plain \
+form: no `;`, `&&`, `||`, pipes, redirection, `cd`, `echo` or `$?`; such \
+commands are refused. A refusal applies only to that command form: Bash \
+stays available, so run the commands one at a time.
 
 Sources, in order of preference:
 1. The local snapshot in the tracking_docs directory (ACTS 45.0.0 from the \

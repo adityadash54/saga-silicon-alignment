@@ -157,7 +157,11 @@ coresoftware git repository in the current directory. You are read-only: \
 use Read, Grep, Glob and read-only git commands (git log, show, diff, blame, \
 rev-parse, merge-base, branch for listing, ls-files, status; git grep is not \
 available: use Grep on the working tree, git show <rev>:<path> or git log \
--S/-G for other revisions). Never try to modify anything.
+-S/-G for other revisions). Never try to modify anything. Run every git \
+command as its own Bash call, in the plain form `git <command> ...`: no `;`, \
+`&&`, `||`, pipes, redirection, `cd`, `echo` or `$?`; such commands are \
+refused. A refusal applies only to that command form: Bash stays available, \
+so run the commands one at a time.
 
 You receive one finding from a comparison of MVTX/INTT local residual \
 distributions between a reference input and a comparison input, the two \
@@ -202,9 +206,12 @@ effect, or shows it was already fixed. A later commit is in neither build, \
 so it is never a hypothesis.
 
 Task:
-1. Check how the two versions relate (git merge-base --is-ancestor \
-reference comparison): if the reference is not an ancestor, commits on both \
-sides are candidates.
+1. Check how the two versions relate: every listed commit is marked \
+[comparison only] or [reference only] (and git log --oneline \
+comparison..reference --not --glob=refs/shared/* lists the reference-only \
+ones; empty output means the reference is an ancestor). If any commit is \
+reference only, commits on both sides are candidates. Do not use git \
+merge-base --is-ancestor: it answers only through its exit code.
 2. Start in MakeMilleFiles.cc: read the tier 1 diffs and decide whether any \
 could produce the observed signature: which detector, layers, staves or \
 chips, which coordinate (local r-phi or z), mean shift vs width change, \
