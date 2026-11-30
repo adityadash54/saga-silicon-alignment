@@ -439,7 +439,8 @@ python -m stdiag.review decide $RUN/findings_*.json F1 accept --note "confirmed 
   so that the grouping and numbers can be manually checked.
 - `ask F1 --dry-run` prints exactly what would be sent to the experts,
   including the commit range under "Versions to compare", without sending
-  anything.
+  anything. Local paths are printed relative to the repository root; the
+  real run uses the absolute paths.
 - `ask F1` starts the expert dialogue. The coresoftware expert proposes
   ranked hypotheses (commit, file and line, mechanism, test), and the
   tracking expert checks them against the ACTS and Millepede-II
@@ -625,7 +626,8 @@ What you should get:
 Each report starts with a table of the labels and list files, with a column
 for the detector and software configuration behind each one. `--dry-run` on
 the triage, `review ask` and `review check` shows exactly what would be sent
-without sending it.
+without sending it (for the experts, with local paths printed relative to the
+repository root).
 
 `macros/plot_fits_overlaid_stavechip.C` fills, fits and writes everything in
 one pass, so the CSV tables and the plots always use the same histograms and
@@ -938,6 +940,25 @@ expert's full run (6 cases × 2) is pending.
 
 ## Try the whole pipeline on synthetic data
 
+**Demo tour.** To see the whole pipeline from residual tables to a cause
+in the code, run the two small demos below in this order:
+
+1. [Stave/chip demo](#step-by-step-demo-one-stave-and-one-ladder-no-root-needed)
+   (local, no AI, a few seconds): fit tables → `compare_runs` →
+   `check_demo` prints `PASS`. This shows that the flags are right,
+   including edge cases such as chips outside the plotted range, a
+   low-statistics chip and a vertex offset.
+2. [Dialogue demo](#dialogue-demo-an-injected-coresoftware-commit-no-root-needed)
+   (AI): a throwaway coresoftware branch with one injected stave
+   misalignment → fit tables → compare → triage → `review ask` → decide.
+   This shows that a flag is traced back to the commit that caused it.
+   Triage and `review ask` send the synthetic summary and the demo code
+   range to Anthropic; everything before them is local.
+
+They are kept separate on purpose: the first has a known answer for every
+flag, the second a known commit, so a failure points at one stage. The
+command below is the larger synthetic test of the steps without AI.
+
 No real data is needed. One command makes synthetic ROOT files with known
 injected misalignments and runs every step on them. Activate the virtual
 environment from [Install and configure](#install-and-configure) first
@@ -1009,6 +1030,18 @@ demo README has the truth table, the expected output of every step, the AI
 triage and review steps, and a comparison with the old fit settings
 (`reference/before/`). With ROOT, `synthetic/stavechip_demo/run_demo.sh`
 regenerates everything from `make_synth.C`.
+
+### Dialogue demo: an injected coresoftware commit (no ROOT needed)
+
+[`synthetic/dialogue_demo/`](synthetic/dialogue_demo/README.md) runs the
+expert dialogue on a known cause. `make_branch.sh` clones your coresoftware
+checkout into a throwaway clone (no remote, never pushed) and adds one
+commit that shifts MVTX layer 1 stave 4 by +10 µm in z in
+`AlignmentTransformation.cc`; no coresoftware code is kept in this
+repository. `make_demo_tables.py` writes fit tables with that signature.
+Then compare, triage and
+`review ask --repo $DEMO_REPO --labels synthetic/dialogue_demo/labels.csv --from $BASE --to $BRANCH`;
+the experts should find the injected commit.
 
 ## Versions and references
 

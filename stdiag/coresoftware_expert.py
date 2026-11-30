@@ -577,10 +577,15 @@ def claude_command(claude: str, model: str, effort: str,
 
 def describe_dry_run(prompt: str, request: str, repo: Path,
                      command: list[str]) -> str:
-    return ("=== Appended system prompt ===\n" + prompt
-            + "\n=== Request ===\n" + request
-            + f"\n\n=== Would run in {repo} (request on stdin) ===\n"
-            + shlex.join(command[:-1])
+    """The dry-run printout; paths are shown relative to the repository
+    root (the real run uses the absolute paths)."""
+    return ("(Paths are shown relative to the repository root; the real run "
+            "uses the absolute paths.)\n"
+            + paths.relative_to_repo(
+                "=== Appended system prompt ===\n" + prompt
+                + "\n=== Request ===\n" + request
+                + f"\n\n=== Would run in {repo} (request on stdin) ===\n"
+                + shlex.join(command[:-1]))
             + " <appended system prompt>\nDry run only; nothing was sent.")
 
 

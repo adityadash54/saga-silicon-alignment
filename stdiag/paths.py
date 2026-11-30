@@ -26,6 +26,7 @@ STDIAG_LITERATURE_INDEX  SQLite file with the BM25 + embedding index
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -48,3 +49,17 @@ LITERATURE_DIR = Path(os.environ.get(
 LITERATURE_INDEX = Path(os.environ.get(
     "STDIAG_LITERATURE_INDEX",
     REPO_ROOT / "literature_index" / "literature.sqlite")).resolve()
+
+# An absolute path under the home folder, up to the next space, quote or
+# closing bracket (a path with spaces is cut at the first one, which keeps
+# the rest of it as text after the relative prefix).
+_HOME_PATH = re.compile(re.escape(str(Path.home())) + r"(?=[/\s'\"`)\]]|$)"
+                        r"[^\s'\"`)\]]*")
+
+
+def relative_to_repo(text: str) -> str:
+    """Text with every absolute path under the home folder rewritten
+    relative to the repository root (e.g. .venv/bin/..., ../coresoftware),
+    so printed output shows no local path."""
+    return _HOME_PATH.sub(
+        lambda match: os.path.relpath(match.group(0), REPO_ROOT), text)
