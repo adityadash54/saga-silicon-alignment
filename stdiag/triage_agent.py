@@ -18,7 +18,7 @@ Backends:
       sent in one prompt. It runs with no tools and no MCP connectors from an
       empty temporary directory, so it cannot read project files; other
       user-level ~/.claude settings may still load. --no-fallback is
-      ignored; --effort is passed to `claude -p` when given.
+      ignored; --effort (default high) is passed to `claude -p`.
 No ROOT files, hits or tracks are read or sent by either backend. Use
 --dry-run to print what would be sent without contacting anything.
 
@@ -917,10 +917,10 @@ def main() -> None:
                         help="report path (default triage_report_<A>_vs_<B>.md "
                              "next to the flags file)")
     parser.add_argument("--model", default=DEFAULT_MODEL)
-    parser.add_argument("--effort", default=None,
+    parser.add_argument("--effort", default="high",
                         choices=["low", "medium", "high", "xhigh", "max"],
-                        help="api default: high; claude-code default: the "
-                             "CLI's own setting")
+                        help="default high for both backends (passed to "
+                             "`claude -p` with claude-code)")
     parser.add_argument("--no-fallback", action="store_true",
                         help="disable the server-side refusal fallback")
     parser.add_argument("--backend", default="api",
@@ -958,7 +958,7 @@ def main() -> None:
             ComparisonData.summary, args.model, args.effort)
     else:
         triage_text, served_model = run_triage(
-            ComparisonData.summary, args.model, args.effort or "high",
+            ComparisonData.summary, args.model, args.effort,
             not args.no_fallback)
         usage = {}
     stem = args.flags.stem.removeprefix("flags_")

@@ -266,6 +266,39 @@ processes only what changed.
 | `STDIAG_EMBED_MODEL` | `granite-embedding:30m` | `stdiag-literature` |
 | `STDIAG_OLLAMA_URL` | `http://localhost:11434` | `stdiag-literature` |
 
+#### Ask the literature index yourself
+
+Any question in plain words works; quote it so the shell passes it as one
+query. Searching is local and read-only (BM25 in SQLite, embeddings from
+Ollama on localhost).
+
+```bash
+stdiag-literature search "how is the twist weak mode constrained"                # hybrid (default)
+stdiag-literature search --mode bm25  "radial distortion beam spot constraint"
+stdiag-literature search --mode dense "why does the alignment not fix a global rotation"
+stdiag-literature search -k 15 --max-per-doc 1 "sensor bow correction"          # more papers, 1 passage each
+stdiag-literature search --json "time-dependent ladder shifts" > hits.json       # machine-readable
+stdiag-literature search "how does radial distortion show up in residual distributions due to misalignment" -k 3 --json
+```
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--mode hybrid` | yes | BM25 and dense rankings fused by reciprocal rank fusion; best for plain questions in the retrieval evaluation |
+| `--mode bm25` | | keyword ranking only (SQLite FTS5, porter stemming); no Ollama needed; good for exact terms, symbols and long keyword lists |
+| `--mode dense` | | embedding similarity only (`granite-embedding:30m`); finds paraphrases that share no words with the passage; needs Ollama running |
+| `-k N` | 8 | number of passages shown |
+| `--max-per-doc N` | 3 | at most N passages per paper |
+| `--json` | off | JSON with the hits, scores, BM25 and dense ranks, and warnings |
+| `--index PATH`, `--model NAME` | variables above | go **before** `search`, e.g. `stdiag-literature --index other.sqlite search "..."` |
+
+Each hit shows the title, page range, its rank in each ranking (e.g.
+`bm25 #2, dense #11`), the PDF path and the passage; open the PDF at that
+page to check the context before quoting it. If Ollama is not running,
+`hybrid` falls back to BM25 with a warning and `dense` returns nothing. In
+the retrieval evaluation (`evals/README.md`), hybrid did best on plain
+questions and BM25 on long keyword-style queries such as the tracking
+expert's request.
+
 ## Input format
 
 The `macros/plot_fits_overlaid_stavechip.C` macro reads the ROOT files
@@ -330,43 +363,6 @@ Any name of the form `residual_fits_<name>.csv` works; with other names,
 use `inputs/residual_fits_<name>.csv` in step 3 and `runs/<a>_vs_<b>` for
 `RUN`.
 
-**Record the build of each table.** `review ask` (step 4) gives the
-coresoftware expert the code that changed between the two builds. It reads
-the versions from `labels.csv` in the repository root (create it once with
-`cp maps/labels.example.csv labels.csv`). Add one row per table. `label` must
-be the label in the CSV, which is the label given to the macro in step 1
-(`Iter$A` and `Iter$B` here), and `coresoftware_commit` is the coresoftware
-commit those ntuples were built from:
-
-```
-label,coresoftware_commit,cdb_tag,alignment_file,macro_version,local_diff,notes
-Iter0,1a2b3c4d5e6f,,,,,reference; built 2026-06-01
-Iter1,7f8e9d0c1b2a,,,,local_diff_Iter1.patch,built 2026-07-15
-```
-
-```bash
-# Check the labels and that both commits exist in your coresoftware checkout:
-# each commit should print its full hash ("fatal: Needed a single revision"
-# means it is not in the checkout; git fetch first)
-grep -E "^Iter($A|$B)," labels.csv
-for c in $(grep -E "^Iter($A|$B)," labels.csv | cut -d, -f2); do
-  git -C "${STDIAG_CORESOFTWARE:-../coresoftware}" rev-parse --verify "$c^{commit}"
-done
-```
-
-- `local_diff` (optional) is a `git diff` of local edits the build had
-  beyond its commit, given as a path relative to `labels.csv`, for example
-  `git -C <build source> diff > local_diff_Iter1.patch`.
-- The other columns and `notes` are passed to the expert as known
-  configuration. A date in `notes` is only information; it does not select
-  commits.
-- If you only know when the builds were made, leave `coresoftware_commit`
-  empty and give the window to `review ask` with
-  `--since YYYY-MM-DD --until YYYY-MM-DD` (step 4). This searches the full
-  checkout and is less precise than two commits.
-- `python -m stdiag.review ask $RUN/findings_*.json F1 --dry-run` shows
-  the versions under "Versions to compare" before anything is sent.
-
 **2. Compare (local, no AI).** This creates `$RUN`.
 
 ```bash
@@ -393,7 +389,7 @@ collaboration policy while using real data.
 
 ```bash
 python -m stdiag.triage_agent $RUN/flags_*.csv $RUN/summary_*.json --backend claude-code --dry-run | less
-python -m stdiag.triage_agent $RUN/flags_*.csv $RUN/summary_*.json --backend claude-code
+python -m stdiag.triage_agent $RUN/flags_*.csv $RUN/summary_*.json --backend claude-code --effort high
 less $RUN/triage_report_*.md
 ```
 
@@ -411,14 +407,14 @@ To choose the model and effort, add `--model` and `--effort`:
 
 ```bash
 python -m stdiag.triage_agent $RUN/flags_*.csv $RUN/summary_*.json --backend claude-code \
-    --model opus --effort xhigh --usage-out $RUN/usage_triage.json
+    --model opus --effort high --usage-out $RUN/usage_triage.json
 ```
 
 - `--model` takes a full model ID (default `claude-opus-5-5`) or, with the
   claude-code backend, a Claude Code alias such as `opus`, `sonnet` or `fable`.
-- `--effort` takes `low`, `medium`, `high`, `xhigh` or `max`. With
-  `--backend claude-code` it is passed to `claude -p`; if left out, the CLI
-  uses its own effort setting. With `--backend api` the default is `high`.
+- `--effort` takes `low`, `medium`, `high`, `xhigh` or `max`; the default is
+  `high` for both backends (with `--backend claude-code` it is passed to
+  `claude -p`, overriding your Claude Code effort setting).
 - `--usage-out` writes the model that served the run, the effort, tokens,
   cost and time to a JSON file (claude-code backend only).
 
@@ -432,6 +428,7 @@ python -m stdiag.review list $RUN/findings_*.json
 python -m stdiag.review show $RUN/findings_*.json F1
 python -m stdiag.review ask $RUN/findings_*.json F1 --dry-run
 python -m stdiag.review ask $RUN/findings_*.json F1
+python -m stdiag.review ask $RUN/findings_*.json F1 --from <reference-commit> --to <comparison-commit> --effort high
 python -m stdiag.review decide $RUN/findings_*.json F1 accept --note "confirmed by ..."
 ```
 
@@ -441,7 +438,8 @@ python -m stdiag.review decide $RUN/findings_*.json F1 accept --note "confirmed 
   rows of the flags table (Δμ, significance, widths, entries, fit status),
   so that the grouping and numbers can be manually checked.
 - `ask F1 --dry-run` prints exactly what would be sent to the experts,
-  including the commit range, without sending anything.
+  including the commit range under "Versions to compare", without sending
+  anything.
 - `ask F1` starts the expert dialogue. The coresoftware expert proposes
   ranked hypotheses (commit, file and line, mechanism, test), and the
   tracking expert checks them against the ACTS and Millepede-II
@@ -452,11 +450,16 @@ python -m stdiag.review decide $RUN/findings_*.json F1 accept --note "confirmed 
   so use the note to say how you confirmed the cause, for example by
   rerunning with the suspect commit reverted.
 
-`ask` takes the two coresoftware versions the inputs were built from:
-`--from REV` (reference) `--to REV` (comparison), otherwise the
-`coresoftware_commit` of both labels in `labels.csv`. With two versions
-the experts run in a range clone of your checkout
-(`stdiag/range_clone.py`), not in the checkout itself:
+`ask` needs the two coresoftware versions the inputs were built from:
+given on the command line with `--from <reference> --to <comparison>`
+(commit hash or tag, reference first), otherwise preset in `labels.csv`
+(below), otherwise a `--since`/`--until` date window. Check a command-line
+version with
+`git -C "${STDIAG_CORESOFTWARE:-../coresoftware}" rev-parse --verify "<commit-or-tag>^{commit}"`
+(it prints the full hash; "fatal: Needed a single revision" means it is not
+in your checkout, so `git fetch` first). With two versions the experts run
+in a range clone of your checkout (`stdiag/range_clone.py`), not in the
+checkout itself:
 
 - its files are the comparison version, the code that made those ntuples;
 - it holds only the commits that are in one build but not the other, each
@@ -469,13 +472,78 @@ the experts run in a range clone of your checkout
   to include recent upstream fixes, as the experts have no network);
 - a label's `local_diff` is sent as that build's local changes.
 
-As a fallback without versions, `--since YYYY-MM-DD` searches a date window
-in the full checkout, including its uncommitted changes. `check` runs in
-the clone the answer was written in. Until the experts' read-only limits
-have been tested, point `STDIAG_CORESOFTWARE` at a throwaway clone of
-coresoftware. Use
+As a fallback without versions, `--since YYYY-MM-DD` (optionally with
+`--until YYYY-MM-DD`) searches a date window in the full checkout,
+including its uncommitted changes; it is less precise than two commits.
+With no versions at all, `ask` stops with "labels.csv has no
+coresoftware_commit for both ...; pass --since DATE or --from/--to".
+`check` runs in the clone the answer was written in. Until the experts'
+read-only limits have been tested, point `STDIAG_CORESOFTWARE` at a
+throwaway clone of coresoftware. Use
 `python -m stdiag.review continue $RUN/findings_*.json F1 --note "..."` to
 resume a paused dialogue.
+
+**Preset each table's build in `labels.csv` (optional).** Instead of
+passing the versions each time, you can record each table's build once in
+`labels.csv` in the repository root (create it once with
+`cp maps/labels.example.csv labels.csv`): its coresoftware commit, CDB tag,
+alignment file, macro version, local diff and notes. `review ask` then
+picks up the commits itself, and every field is sent to the expert as
+known configuration of that run. Add one row per table. `label` must be the
+label in the CSV, which is the label given to the macro in step 1
+(`Iter$A` and `Iter$B` here), and `coresoftware_commit` is the coresoftware
+commit those ntuples were built from:
+
+```
+label,coresoftware_commit,cdb_tag,alignment_file,macro_version,local_diff,notes
+Iter0,1a2b3c4d5e6f,,,,,reference; built 2026-06-01
+Iter1,7f8e9d0c1b2a,,,,local_diff_Iter1.patch,built 2026-07-15
+```
+
+```bash
+# Check the labels and that both commits exist in your coresoftware checkout:
+# each commit should print its full hash ("fatal: Needed a single revision"
+# means it is not in the checkout; git fetch first)
+grep -E "^Iter($A|$B)," labels.csv
+for c in $(grep -E "^Iter($A|$B)," labels.csv | cut -d, -f2); do
+  git -C "${STDIAG_CORESOFTWARE:-../coresoftware}" rev-parse --verify "$c^{commit}"
+done
+```
+
+- **Incomplete information is acceptable.** Leave any field
+  empty (the copied `labels.csv` has empty rows), or have no `labels.csv`
+  at all: empty fields are passed to the expert as unknown, and steps 1–3
+  do not read the file. Give the versions with `--from`/`--to` or
+  `--since` instead (above); the check loop prints nothing for empty
+  commits. To find a commit, run `git -C <build source> rev-parse HEAD` in
+  the source the ntuples were built from, or ask whoever produced them.
+- `--from`/`--to` override the `coresoftware_commit` columns; the other
+  columns and `local_diff` are still read.
+- `local_diff` (optional) is a `git diff` of local edits the build had
+  beyond its commit, given as a path relative to `labels.csv`, for example
+  `git -C <build source> diff > local_diff_Iter1.patch`.
+- The other columns and `notes` are passed to the expert as known
+  configuration. A date in `notes` is only information; it does not select
+  commits.
+
+Options for `review ask`:
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--from REV --to REV` | from `labels.csv` | Reference (table `$A`) and comparison (table `$B`) coresoftware versions: any hash, tag or branch in your checkout. Both must be given (one alone is ignored); they override the `coresoftware_commit` columns, while each label's `local_diff` and notes are still read from `labels.csv`. Do not swap them: the clone is checked out at `--to` |
+| `--labels PATH` | `labels.csv` | Label file to read |
+| `--since DATE`, `--until DATE` | until now | Date window, used only when neither `--from`/`--to` nor `labels.csv` give two versions |
+| `--repo PATH` | `STDIAG_CORESOFTWARE` | coresoftware checkout |
+| `--model NAME` | `claude-opus-5-5` | Model for both experts |
+| `--effort LEVEL` | `high` | `low` … `max`, for both experts |
+| `--clones-dir PATH` | `STDIAG_CLONES_DIR` or `runs/_clones` | Where range clones are cached |
+| `--no-later` | off | Leave out the checkout's commits made after both versions |
+| `--no-dialogue` | off | Single coresoftware expert answer, no tracking expert |
+| `--dry-run` | off | Print what would be sent; send nothing |
+| `--reviewer NAME` | your login name | Name in the review log; goes **before** `ask` |
+
+`continue` and `check` take no versions; they reuse those of the `ask` run
+and its clone. `check` also takes `--model` and `--effort` (default `high`).
 
 To compare several tables with one reference, list them all after the
 reference. Each comparison gets its own `runs/` folder.
@@ -523,7 +591,7 @@ python -m synthetic.stavechip_demo.check_demo $R/flags_*.csv
 # Preview what the AI triage would receive; nothing is sent
 python -m stdiag.triage_agent $R/flags_*.csv $R/summary_*.json --backend claude-code --dry-run | less
 # Run the AI triage (about 50k tokens; sends the synthetic summary to Anthropic)
-python -m stdiag.triage_agent $R/flags_*.csv $R/summary_*.json --backend claude-code
+python -m stdiag.triage_agent $R/flags_*.csv $R/summary_*.json --backend claude-code --effort high
 # List the findings
 python -m stdiag.review list $R/findings_*.json
 # Show finding F1 with its flags-table rows
