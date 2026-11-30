@@ -1,0 +1,3 @@
+label,coresoftware_commit,cdb_tag,alignment_file,macro_version,local_diff,notes
+Iter0,,,,same macro for both,,"MakeMilleFiles set_pt_cut(0.65), set_min_nmvtx(3), set_min_nintt(2); silicon-only fit (forceSiOnlyFit) with the tracking field map (setFieldMap), not a constant field; same input data and event count as Iter1"
+Iter1,,,,same macro for both,,"MakeMilleFiles set_pt_cut(0.65), set_min_nmvtx(3), set_min_nintt(2); silicon-only fit (forceSiOnlyFit) with the tracking field map (setFieldMap), not a constant field; same input data and event count as Iter0"

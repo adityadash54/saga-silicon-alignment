@@ -273,12 +273,12 @@ query. Searching is local and read-only (BM25 in SQLite, embeddings from
 Ollama on localhost).
 
 ```bash
+stdiag-literature search "how does radial misalignment show up in residual distributions" -k 3 --json
 stdiag-literature search "how is the twist weak mode constrained"                # hybrid (default)
 stdiag-literature search --mode bm25  "radial distortion beam spot constraint"
 stdiag-literature search --mode dense "why does the alignment not fix a global rotation"
 stdiag-literature search -k 15 --max-per-doc 1 "sensor bow correction"          # more papers, 1 passage each
 stdiag-literature search --json "time-dependent ladder shifts" > hits.json       # machine-readable
-stdiag-literature search "how does radial distortion show up in residual distributions due to misalignment" -k 3 --json
 ```
 
 | Option | Default | Meaning |
@@ -484,6 +484,46 @@ throwaway clone of coresoftware. Use
 `python -m stdiag.review continue $RUN/findings_*.json F1 --note "..."` to
 resume a paused dialogue.
 
+**Same build, different configuration (configuration mode).** If both
+inputs were built from the same coresoftware commit and differ only in
+their configuration, for example a macro flag that selects another seeding
+chain, no commit can explain the difference. Give the same commit twice
+(or the same `coresoftware_commit` in both `labels.csv` rows) and describe
+how the configurations differ in a text file with `--config-diff`; without
+that file `ask` stops with "... pass --config-diff FILE ...". In this mode:
+
+- the coresoftware expert gets a different system prompt: it lists the
+  modules and settings that differ, reads their code at that commit, and
+  traces how each one changes what reaches `MakeMilleFiles` (track sample,
+  clusters in the fit, crossing, matching, vertex). Its hypotheses name a
+  module or setting with file and line instead of a commit;
+- the scope adds tier 3, the reconstruction chain upstream of the track
+  sample (seeding, TPC clustering, silicon-TPC matching, track cleaning and
+  pruning; `CONFIG_SCOPE` in `stdiag/coresoftware_expert.py`). The request
+  lists the scope without a commit list, plus later commits as evidence;
+- the tracking expert (dialogue and `check`) also receives the
+  configuration difference.
+
+The file is free text, sent as written. Include the flags and the parts
+of the steering macros they switch (the module chain of each side, with
+the macro file and line numbers), and how the inputs were processed
+afterwards. A made-up example:
+
+```markdown
+Both inputs: coresoftware <commit>, macros <commit>, same generator and seed.
+Reference: FLAG_A = false -> chain A: ModuleX -> ModuleY (Macro.C l. 100-140)
+Comparison: FLAG_A = true -> chain B: ModuleZ (Macro.C l. 150-190); ModuleW
+is not run (Main.C l. 50).
+Both then go through the same alignment macro (full fit, pruner, Si-only refit).
+```
+
+```bash
+python -m stdiag.review ask $RUN/findings_*.json F1 --from <commit> --to <commit> \
+    --config-diff inputs/config_difference.md --dry-run
+```
+
+Keep the file in `inputs/` (not committed).
+
 **Preset each table's build in `labels.csv` (optional).** Instead of
 passing the versions each time, you can record each table's build once in
 `labels.csv` in the repository root (create it once with
@@ -540,6 +580,7 @@ Options for `review ask`:
 | `--clones-dir PATH` | `STDIAG_CLONES_DIR` or `runs/_clones` | Where range clones are cached |
 | `--no-later` | off | Leave out the checkout's commits made after both versions |
 | `--no-dialogue` | off | Single coresoftware expert answer, no tracking expert |
+| `--config-diff FILE` | none | Text describing how the two inputs' configuration differs. Required when both versions are the same commit (configuration mode, above); with two builds it is sent as extra known configuration |
 | `--dry-run` | off | Print what would be sent; send nothing |
 | `--reviewer NAME` | your login name | Name in the review log; goes **before** `ask` |
 
@@ -773,7 +814,7 @@ outside an explicit list refused (`--permission-mode dontAsk`).
 | Agent | Works in | Tools | Reads | Produces |
 |---|---|---|---|---|
 | Triage<br/>*read-only classification agent*: one pass with no tools via the Claude Code CLI; read-only lookup tools over several turns with `--backend api` | empty temporary folder | none | the comparison data it is given (flagged rows, stave overviews of flagged layers, not-comparable and notable-unflagged entries) | grouped findings with priorities |
-| Coresoftware expert<br/>*tool-using code-investigation agent (ReAct loop, read-only git)* | range clone of `coresoftware/` (two versions; the checkout itself for `--since`) | Read, Grep, Glob, read-only git (`log`, `show`, `diff`, `blame`, `status`, ...; no `git grep`, whose `-O` runs a program; `--output` and branch changes blocked) | code of the comparison version and the commits in one build but not the other, in tier 1 (`TrackerMillepedeAlignment/`) and tier 2 (what `MakeMilleFiles.cc` depends on), listed per tier and side in the request; later commits as evidence; local diffs and `labels.csv`, code map | ranked hypotheses: tier, commit, side, file:line, mechanism, test, confidence; later fixes or reverts; or "the reason could not be found from the changes in `TrackerMillepedeAlignment/` or the files it depends on" |
+| Coresoftware expert<br/>*tool-using code-investigation agent (ReAct loop, read-only git)* | range clone of `coresoftware/` (two versions; the checkout itself for `--since`) | Read, Grep, Glob, read-only git (`log`, `show`, `diff`, `blame`, `status`, ...; no `git grep`, whose `-O` runs a program; `--output` and branch changes blocked) | code of the comparison version and the commits in one build but not the other, in tier 1 (`TrackerMillepedeAlignment/`) and tier 2 (what `MakeMilleFiles.cc` depends on), listed per tier and side in the request; later commits as evidence; local diffs and `labels.csv`, code map. Configuration mode (one build): the configuration difference and tier 3 (seeding chain), no commit list | ranked hypotheses: tier, commit, side, file:line, mechanism, test, confidence; later fixes or reverts; or "the reason could not be found from the changes in `TrackerMillepedeAlignment/` or the files it depends on". Configuration mode: module or setting instead of commit |
 | Tracking expert<br/>*agentic-RAG verifier (critic) agent* | `coresoftware/` + `tracking_docs/` + `docs/TrackingLiterature/` | as above + `stdiag-literature search`; no network access (no web fetch or search) | ACTS 45.0.0 docs, headers and sources (local snapshot), Millepede-II manual, sPHENIX code, alignment literature (best passages for the finding in its request; more by searching) | per-hypothesis verdict (consistent / partly / inconsistent / cannot verify) with documentation, code and literature citations |
 
 Agent types: a *ReAct* agent alternates reasoning with tool calls and
@@ -1041,7 +1082,11 @@ commit that shifts MVTX layer 1 stave 4 by +10 µm in z in
 repository. `make_demo_tables.py` writes fit tables with that signature.
 Then compare, triage and
 `review ask --repo $DEMO_REPO --labels synthetic/dialogue_demo/labels.csv --from $BASE --to $BRANCH`;
-the experts should find the injected commit.
+the experts should find the injected commit. A harder second case,
+`make_branch.sh --case pcut`, adds three commits: a decoy in the
+constant-field seed momentum, the bug (the MakeMilleFiles pT cut applied
+to the total momentum p) and an out-of-scope TPC comment, with tables from
+a toy model of the entries and widths this produces.
 
 ## Versions and references
 

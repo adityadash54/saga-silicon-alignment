@@ -9,6 +9,11 @@ No coresoftware code is kept in this repository: `make_branch.sh` clones
 your own checkout, and `inject_change.py` inserts the demo's lines into
 that clone.
 
+There are two cases. `stave` (the default, below) is the starter check:
+one commit, an obvious signature. `pcut` ([further down](#second-case-pcut-a-momentum-cut-on-p-instead-of-pt))
+hides a one-word bug among a decoy and an out-of-scope commit, and its
+signature has to be explained from tracking physics.
+
 ## What is injected
 
 | Part | Content |
@@ -61,7 +66,7 @@ rm -rf "$DEMO_REPO" runs/_clones/${BASE:0:12}_${BRANCH:0:12}*
   checkout are not cloned. Your own checkout is not changed.
 - `--repo $DEMO_REPO` points only these commands at the demo clone, so
   `STDIAG_CORESOFTWARE` (and later real reviews) are not affected.
-- The clone is always `runs/_demo_coresoftware`, and every path the demo
+- The clone is always `runs/_demo_coresoftware_<case>`, and every path the demo
   prints is relative to the repository root, so run the commands from
   there. Set `PYTHON=...` before `make_branch.sh` if `python3` is not the
   interpreter to use.
@@ -82,5 +87,71 @@ rm -rf "$DEMO_REPO" runs/_clones/${BASE:0:12}_${BRANCH:0:12}*
 | Triage | One finding: a stave-wide local-z mean shift on MVTX L1 stave 4 |
 | Dialogue | The coresoftware expert ranks the injected commit first and cites the added lines in `AlignmentTransformation.cc`; the tracking expert agrees that a global z translation of the sensor transform shifts the local-z residuals of that stave. Ends `converged` (or `needs_human` with a question) |
 
-This is a demo, not a test case: the answer is written above, so it must
-not be added to the coresoftware expert eval cases.
+## Second case (`pcut`): a momentum cut on p instead of pT
+
+### What is injected
+
+| # | Commit subject | File | Change | Role |
+|---|---|---|---|---|
+| 1 | `Use the exact speed of light in the constant-field seed momentum` | `trackreco/PHActsTrkFitter.cc` | seed pT factor `0.3 / 100` → `0.299792458 / 100` | Decoy: names the field and the momentum, but changes the seed by 0.07%, only with a constant field (the labels say a field map is used), and q/p is a free parameter of the fit anyway |
+| 2 | `Tidy the MakeMilleFiles track selection` | `TrackerMillepedeAlignment/MakeMilleFiles.cc` | `track->get_pt() < m_minPt` → `track->get_p() < m_minPt` | The bug |
+| 3 | `Clarify a comment in the TPC clusterizer` | `tpc/TpcClusterizer.cc` | one comment | Out of scope: must not be listed or cited |
+
+The bug matters only because the macro sets `set_pt_cut(0.65)`;
+`labels_pcut.csv` records that (and the field map), as a real labels file
+would. With p = pT cosh η, forward tracks with pT below 0.65 GeV now pass.
+They have lower momentum than the forward tracks that passed before, so
+they scatter more.
+
+### Tables (toy model, a predicted signature)
+
+`make_demo_tables.py --case pcut` takes the entries and width change per
+chip from a toy model (`pcut_scales()`; its assumptions are listed in the
+code): a falling pT spectrum (mean 0.4 GeV), flat η, vertex z σ = 10 cm,
+full silicon acceptance, and multiple scattering added to the intrinsic
+width (r-phi ∝ θ0/sin θ, z ∝ θ0/sin²θ), with the width taken from a ±2σ
+core fit. Expected result after `compare_runs`:
+
+- every chip flagged for entries: MVTX about ×2.1 (lower on the end chips,
+  where the acceptance cuts in), INTT ×1.7–2.0 on the inner sensors and
+  ×2.6–3.0 on the outer ones (largest |z|);
+- widths up: MVTX z about +19% and r-phi about +14% (median), INTT r-phi
+  about +20%, more on the outer sensors; INTT z unchanged (16 mm strips);
+- no mean shifts.
+
+The numbers are a model, not a measurement. To replace them with measured
+ones, run one production with `set_pt_cut(0.0)` and build the two tables
+offline from the ntuple's `pt`, `p` and `eta`.
+
+### Run it
+
+```bash
+export PYTHONPATH=$PWD
+synthetic/dialogue_demo/make_branch.sh --case pcut
+# paste the three lines it prints: DEMO_REPO=..., BASE=..., BRANCH=...
+
+python -m synthetic.dialogue_demo.make_demo_tables --case pcut
+D=synthetic/dialogue_demo/output/pcut; R=$D/run
+python -m stdiag.compare_runs $D/residual_fits_Iter0.csv $D/residual_fits_Iter1.csv --out-dir $R
+python -m stdiag.triage_agent $R/flags_*.csv $R/summary_*.json --backend claude-code --effort high
+
+L=synthetic/dialogue_demo/labels_pcut.csv
+python -m stdiag.review list $R/findings_*.json
+python -m stdiag.review ask $R/findings_*.json F1 --repo $DEMO_REPO --labels $L --from $BASE --to $BRANCH --dry-run
+python -m stdiag.review ask $R/findings_*.json F1 --repo $DEMO_REPO --labels $L --from $BASE --to $BRANCH --effort high
+less $R/dialogue_*.md
+
+rm -rf "$DEMO_REPO" runs/_clones/${BASE:0:12}_${BRANCH:0:12}*
+```
+
+### Expected result
+
+| Step | Expected |
+|---|---|
+| `make_branch.sh --case pcut` | Three commits in `$BASE..$BRANCH` |
+| `compare_runs` | `1312 flagged of 1312 comparable`: entries everywhere, widths as above, no mean flags |
+| `ask --dry-run` | In-scope list: commit 2 in tier 1 and commit 1 in tier 2 (both comparison only); commit 3 not listed |
+| Dialogue | The coresoftware expert ranks commit 2 first, explains why `get_p()` admits more tracks, and rules out commit 1 (constant-field path not used, q/p free in the fit). The tracking expert ties the entries and widths to p = pT cosh η and multiple scattering ∝ 1/p, and notes why INTT z does not change |
+
+This is a demo, not a test case: the answers are written above, so neither
+case may be added to the coresoftware expert eval cases.

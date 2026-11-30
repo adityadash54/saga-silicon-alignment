@@ -41,7 +41,9 @@ FIT_HALF_WIDTH_SIGMAS = 2.0
 
 # Injected changes relative to Iter0. Selectors: None means "all".
 # offset_mm adds to the true mean, sigma_scale multiplies the true width,
-# entries overrides the entry count in every label, missing drops the rows.
+# entries overrides the entry count in every label, entries_scale multiplies
+# the expected entries of the labels it lists (give it the same value for
+# both coords of a chip), missing drops the rows.
 INJECTIONS = [
     dict(name="stave_shift_rphi", labels=["Iter1"], detector="MVTX",
          layer=1, staves=[4], chips=None, coord="rphi", offset_mm=0.008,
@@ -147,7 +149,10 @@ def build_tables(seed: int, injections: list[dict] | None = None,
                 n_entries = override
             else:
                 if key[:4] not in chip_entries:
-                    chip_entries[key[:4]] = int(rng.poisson(entries))
+                    # A scale of 1 keeps the random stream unchanged.
+                    scale = np.prod([injection.get("entries_scale", 1.0)
+                                     for injection in active])
+                    chip_entries[key[:4]] = int(rng.poisson(entries * scale))
                 n_entries = chip_entries[key[:4]]
 
             core_entries = 0.95 * n_entries
