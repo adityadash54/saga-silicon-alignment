@@ -330,6 +330,43 @@ Any name of the form `residual_fits_<name>.csv` works; with other names,
 use `inputs/residual_fits_<name>.csv` in step 3 and `runs/<a>_vs_<b>` for
 `RUN`.
 
+**Record the build of each table.** `review ask` (step 4) gives the
+coresoftware expert the code that changed between the two builds. It reads
+the versions from `labels.csv` in the repository root (create it once with
+`cp maps/labels.example.csv labels.csv`). Add one row per table. `label` must
+be the label in the CSV, which is the label given to the macro in step 1
+(`Iter$A` and `Iter$B` here), and `coresoftware_commit` is the coresoftware
+commit those ntuples were built from:
+
+```
+label,coresoftware_commit,cdb_tag,alignment_file,macro_version,local_diff,notes
+Iter0,1a2b3c4d5e6f,,,,,reference; built 2026-06-01
+Iter1,7f8e9d0c1b2a,,,,local_diff_Iter1.patch,built 2026-07-15
+```
+
+```bash
+# Check the labels and that both commits exist in your coresoftware checkout:
+# each commit should print its full hash ("fatal: Needed a single revision"
+# means it is not in the checkout; git fetch first)
+grep -E "^Iter($A|$B)," labels.csv
+for c in $(grep -E "^Iter($A|$B)," labels.csv | cut -d, -f2); do
+  git -C "${STDIAG_CORESOFTWARE:-../coresoftware}" rev-parse --verify "$c^{commit}"
+done
+```
+
+- `local_diff` (optional) is a `git diff` of local edits the build had
+  beyond its commit, given as a path relative to `labels.csv`, for example
+  `git -C <build source> diff > local_diff_Iter1.patch`.
+- The other columns and `notes` are passed to the expert as known
+  configuration. A date in `notes` is only information; it does not select
+  commits.
+- If you only know when the builds were made, leave `coresoftware_commit`
+  empty and give the window to `review ask` with
+  `--since YYYY-MM-DD --until YYYY-MM-DD` (step 4). This searches the full
+  checkout and is less precise than two commits.
+- `python -m stdiag.review ask $RUN/findings_*.json F1 --dry-run` shows
+  the versions under "Versions to compare" before anything is sent.
+
 **2. Compare (local, no AI).** This creates `$RUN`.
 
 ```bash
