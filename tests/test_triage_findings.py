@@ -73,6 +73,133 @@ def test_findings_validation(tmp_path, synthetic_outputs, monkeypatch, text,
     assert ("validation passed" in report) is passed
 
 
+def run_triage(tmp_path, synthetic_outputs, monkeypatch, text):
+    """Run triage_agent.main() on the synthetic flags with a canned reply
+    and return the written findings JSON."""
+    for name in ("flags_Iter0_vs_Iter1.csv", "summary_Iter0_vs_Iter1.json"):
+        (tmp_path / name).write_bytes((synthetic_outputs / name).read_bytes())
+    monkeypatch.setattr(triage_agent, "run_triage_claude_code",
+                        lambda summary, model, effort: (text, "canned", {}))
+    monkeypatch.setattr(sys, "argv", [
+        "triage_agent", str(tmp_path / "flags_Iter0_vs_Iter1.csv"),
+        str(tmp_path / "summary_Iter0_vs_Iter1.json"),
+        "--backend", "claude-code"])
+    triage_agent.main()
+    return json.loads((tmp_path / "findings_Iter0_vs_Iter1.json").read_text())
+
+
+def keys(entries):
+    return {triage_agent.entry_key(entry[column]
+                                   for column in triage_agent.ENTRY_KEYS)
+            for entry in entries}
+
+
+WHOLE_STAVE = {"detector": "MVTX", "layer": 1, "stave": 4, "chip": "all",
+               "coord": "rphi"}
+COMPACT = [{**GOOD[0], "entries": [WHOLE_STAVE]},
+           GOOD[1],
+           {**GOOD[2], "entries": [
+               {"detector": "intt", "layer": 5, "stave": 9, "chip": "0-3",
+                "coord": ["rphi", "Z"]},
+               {"detector": "MVTX", "layer": 2, "stave": 13, "chip": [6],
+                "coord": "all"}]}]
+
+
+def test_compact_selectors_expand_to_flagged_rows(tmp_path, synthetic_outputs,
+                                                  monkeypatch):
+    written = run_triage(tmp_path, synthetic_outputs, monkeypatch,
+                         response(COMPACT))
+    assert written["validation"]["passed"]
+    for compact, good, expanded in zip(COMPACT, GOOD, written["findings"]):
+        assert keys(expanded["entries"]) == keys(good["entries"])
+        if compact is GOOD[1]:
+            assert "entry_selectors" not in expanded
+        else:
+            assert expanded["entry_selectors"] == compact["entries"]
+    # Plain ints, so review.py can merge the entries with the flags table.
+    assert all(type(entry[key]) is int for entry in written["findings"][0][
+        "entries"] for key in ("layer", "stave", "chip"))
+
+
+def test_all_selector_takes_only_flagged_rows(synthetic_outputs, monkeypatch):
+    import pandas as pd
+
+    monkeypatch.setattr(triage_agent.ComparisonData, "flags", pd.read_csv(
+        synthetic_outputs / "flags_Iter0_vs_Iter1.csv",
+        dtype={"detector": str, "coord": str, "reason": str}))
+    layer = {**WHOLE_STAVE, "stave": "all"}
+    expanded, unmatched = triage_agent.expand_entries(
+        {"findings": [{**GOOD[0], "entries": [layer]}]})
+    assert keys(expanded["findings"][0]["entries"]) == keys(STAVE)
+    assert unmatched == []
+    # Expanding again changes nothing.
+    assert triage_agent.expand_entries(expanded) == (expanded, [])
+
+
+@pytest.mark.parametrize("extra, unknown, duplicated", [
+    # A selector that matches no flagged row is reported, not dropped.
+    ({"id": "F4", "group": "E", "title": "nothing", "priority": 4,
+      "entries": [{"detector": "MVTX", "layer": 6, "stave": "all",
+                   "chip": "all", "coord": "rphi"}]}, 1, 0),
+    # "all" in one finding overlapping an explicit chip in another.
+    ({"id": "F4", "group": "B", "title": "overlap", "priority": 4,
+      "entries": [STAVE[0]]}, 0, 1),
+])
+def test_bad_compact_selectors_fail_validation(tmp_path, synthetic_outputs,
+                                               monkeypatch, extra, unknown,
+                                               duplicated):
+    validation = run_triage(tmp_path, synthetic_outputs, monkeypatch,
+                            response(COMPACT + [extra]))["validation"]
+    assert not validation["passed"]
+    assert len(validation["unknown_entries"]) == unknown
+    assert len(validation["flagged_in_several_findings"]) == duplicated
+
+
+def test_findings_table_rendered_by_code(tmp_path, synthetic_outputs,
+                                         monkeypatch):
+    findings = [{**COMPACT[0], "evidence": "dmu = +8 um | all 9 chips"},
+                GOOD[1], GOOD[2]]
+    text = ("### Overview\nText.\n\n### Inspect first\n1. Stave 4\n\n"
+            "```json\n" + json.dumps({"findings": findings}) + "\n```\n")
+    run_triage(tmp_path, synthetic_outputs, monkeypatch, text)
+    report = (tmp_path / "triage_report_Iter0_vs_Iter1.md").read_text()
+    overview, rest = report.split("### Grouped findings")
+    assert "### Overview" in overview and "### Inspect first" in rest
+    table = rest.split("### Inspect first")[0]
+    # Selectors as written; single entries grouped by stave, chips compressed.
+    assert ("| F1: stave shift | A. Coherent stave/ladder-wide mean shift | "
+            "MVTX L1 stave 4, all chips, rphi (9 entries) | "
+            "dmu = +8 um \\| all 9 chips |") in table
+    assert "MVTX L0 stave 2, chip 5, rphi, z" in table
+    assert "INTT L5 ladder 9, sensors 0-3, rphi, z" in table
+
+
+def test_findings_table_without_findings():
+    report = triage_agent.with_findings_table("### Overview\nNo block.", None)
+    assert report.endswith("### Grouped findings\n\nNo structured findings; "
+                           "see the validation line above.")
+
+
+def test_export_txt(tmp_path, synthetic_outputs, monkeypatch):
+    pytest.importorskip("markdown_it")
+    for name in ("flags_Iter0_vs_Iter1.csv", "summary_Iter0_vs_Iter1.json"):
+        (tmp_path / name).write_bytes((synthetic_outputs / name).read_bytes())
+    monkeypatch.setattr(triage_agent, "run_triage_claude_code",
+                        lambda summary, model, effort: (response(GOOD),
+                                                        "canned", {}))
+    monkeypatch.setattr(sys, "argv", [
+        "triage_agent", str(tmp_path / "flags_Iter0_vs_Iter1.csv"),
+        str(tmp_path / "summary_Iter0_vs_Iter1.json"),
+        "--backend", "claude-code", "--export", "txt"])
+    triage_agent.main()
+
+    text = (tmp_path / "triage_report_Iter0_vs_Iter1.txt").read_text()
+    assert text.startswith("AI TRIAGE: ITER1 VS ITER0\n")
+    assert "validation passed" in text
+    assert "|" not in text.split("CRITERIA")[0]
+    assert (tmp_path / "triage_report_Iter0_vs_Iter1.md").exists()
+
+
 @pytest.mark.parametrize("stdout, expected_text, expected_models", [
     (json.dumps({"result": "Report text", "is_error": False,
                  "modelUsage": {"claude-opus-5-5": {}},

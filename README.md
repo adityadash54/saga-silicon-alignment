@@ -480,6 +480,23 @@ resume a paused dialogue.
 To compare several tables with one reference, list them all after the
 reference. Each comparison gets its own `runs/` folder.
 
+The triage of one comparison does not depend on another, so several can run
+at the same time; the total time is then that of the slowest one rather than
+the sum. Each run's output goes to `triage.log` in its folder. Keep the number
+of comparisons modest, since all of them use your Claude plan's rate limits
+at once.
+
+```bash
+# Triage every comparison against reference Iter$A in parallel
+for R in runs/Iter${A}_vs_Iter*/; do
+  R=${R%/}
+  python -m stdiag.triage_agent $R/flags_*.csv $R/summary_*.json \
+      --backend claude-code > $R/triage.log 2>&1 &
+done
+wait
+grep -H "validation" runs/Iter${A}_vs_Iter*/triage_report_*.md
+```
+
 #### Example: the committed example pair
 
 `inputs/` also holds two synthetic tables, `residual_fits_example_iter0.csv`

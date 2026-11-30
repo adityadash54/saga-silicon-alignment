@@ -38,6 +38,7 @@ import datetime as dt
 import hashlib
 import inspect
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -189,20 +190,33 @@ configurations by hand.
 recommend checks.
 
 Finish with a Markdown report (no top-level title) with these sections:
-### Overview
-### Grouped findings  (a table: group, entries, evidence)
+### Overview  (including the patterns across layers, staves and coordinates)
 ### Inspect first  (prioritised list of staves/chips with the reason)
 ### Likely statistical or benign
 ### Suggested follow-up checks
 
 After the report, end with one fenced ```json block and nothing after it:
 {"findings": [{"id": "F1", "group": "A", "title": "...", "priority": 1,
-  "entries": [{"detector": "MVTX", "layer": 1, "stave": 4, "chip": 0,
-  "coord": "rphi"}], "evidence": "one line with the key numbers"}]}
+  "entries": [{"detector": "MVTX", "layer": 1, "stave": 4, "chip": "all",
+  "coord": "rphi"}],
+  "evidence": "the key numbers and what the pattern suggests, at most five sentences"}]}
+Do not write a table of the findings in the report: the code renders the \
+Grouped findings table from this block (title, group, entries, evidence).
+Each entry is a selector. "layer", "stave" and "chip" may be a number, a \
+list such as [2, 5], a range string such as "0-8", or "all"; "coord" may be \
+one coordinate or a list such as ["rphi", "z"]. A selector with a list, a \
+range or "all" stands for the FLAGGED rows of the flags table that match it \
+(including the stave row, chip -1, when it is flagged); a selector with \
+single values stands for exactly that row, flagged or not, so name \
+unflagged entries that way. Use the fewest selectors that cover exactly \
+the entries of the finding, for example {"detector": "MVTX", "layer": 1, \
+"stave": "all", "chip": "all", "coord": "rphi"} for a whole flagged layer \
+instead of one object per chip.
 Number the ids F1, F2, ... in priority order. "group" must be exactly one \
 letter: A, B, C, D or E. Every flagged entry must appear in exactly one \
-finding. Not-comparable or notable-unflagged entries may form findings of \
-their own, in group E.
+finding, so selectors of different findings must not overlap. \
+Not-comparable or notable-unflagged entries may form findings of their \
+own, in group E.
 """
 
 
@@ -591,11 +605,94 @@ def entry_key(values) -> tuple:
             as_index(chip), str(coord).lower())
 
 
+RANGE = re.compile(r"^\s*(-?\d+)\s*-\s*(-?\d+)\s*$")
+INDEX_KEYS = ("layer", "stave", "chip")
+
+
+def is_wide(value, index: bool) -> bool:
+    """A selector value that stands for several rows: a list, "all" or (for
+    layer/stave/chip) a range string such as "0-8"."""
+    if isinstance(value, list):
+        return True
+    if isinstance(value, str):
+        return value.strip().lower() == "all" or (
+            index and RANGE.match(value) is not None)
+    return False
+
+
+def allowed(value, index: bool):
+    """The set of values a selector field accepts; None for "all"."""
+    if isinstance(value, str) and value.strip().lower() == "all":
+        return None
+    values: set = set()
+    for item in value if isinstance(value, list) else [value]:
+        match = RANGE.match(item) if index and isinstance(item, str) else None
+        if match:
+            low, high = sorted(int(group) for group in match.groups())
+            values.update(range(low, high + 1))
+        elif index:
+            values.add(as_index(item))
+        else:
+            values.add(str(item))
+    return values
+
+
+def expand_entries(findings: dict | None) -> tuple[dict | None, list]:
+    """Expand the selectors of each finding into the rows of the flags table.
+
+    A selector with a list, a range or "all" in any field stands for the
+    flagged rows that match it; a selector with single values is kept as
+    it is (it may name an unflagged row). Returns the findings with
+    expanded "entries" (the selectors as written are kept in
+    "entry_selectors" when any was expanded) and the selectors that match
+    no flagged row. Expanding expanded findings changes nothing.
+    """
+    if not findings or not isinstance(findings.get("findings"), list):
+        return findings, []
+    flags = ComparisonData.flags
+    flagged = [entry_key(row) for row in
+               flags.loc[flags["flagged"], ENTRY_KEYS].itertuples(index=False)]
+    unmatched: list = []
+    expanded_findings = []
+    for finding in findings["findings"]:
+        if not isinstance(finding, dict):
+            expanded_findings.append(finding)
+            continue
+        selectors = finding.get("entries") or []
+        entries, wide_any = [], False
+        for selector in selectors:
+            if not isinstance(selector, dict) or not any(
+                    is_wide(selector.get(key), key in INDEX_KEYS)
+                    for key in ENTRY_KEYS):
+                entries.append(selector)
+                continue
+            wide_any = True
+            accepted = [allowed(selector.get(key), key in INDEX_KEYS)
+                        for key in ENTRY_KEYS]
+            # Detector and coord compare case-insensitively, as in entry_key.
+            for position, case in ((0, str.upper), (4, str.lower)):
+                if accepted[position] is not None:
+                    accepted[position] = {case(value)
+                                          for value in accepted[position]}
+            matches = [key for key in flagged
+                       if all(values is None or part in values
+                              for part, values in zip(key, accepted))]
+            if not matches:
+                unmatched.append(selector)
+            entries += [dict(zip(ENTRY_KEYS, key)) for key in matches]
+        if wide_any:
+            finding = {**finding, "entries": entries,
+                       "entry_selectors": selectors}
+        expanded_findings.append(finding)
+    return {**findings, "findings": expanded_findings}, unmatched
+
+
 def validate_findings(findings: dict | None) -> dict:
     if not findings or not isinstance(findings.get("findings"), list):
         return {"passed": False,
                 "problem": "no findings JSON block in the response"}
 
+    findings, unmatched = expand_entries(findings)
     flags = ComparisonData.flags
     known = {entry_key(row)
              for row in flags[ENTRY_KEYS].itertuples(index=False)}
@@ -609,6 +706,8 @@ def validate_findings(findings: dict | None) -> dict:
             if key not in known:
                 unknown.append(list(key))
             assigned.setdefault(key, []).append(str(finding.get("id")))
+    # Range/list/"all" selectors that matched no flagged row.
+    unknown += unmatched
 
     invalid_groups = [f"{finding.get('id')}: {finding.get('group')!r}"
                       for finding in findings["findings"]
@@ -640,8 +739,129 @@ def validation_line(findings_name: str, validation: dict) -> str:
             "flagged entries in more than one finding.")
 
 
+# Short names of the groups defined in SYSTEM_PROMPT.
+GROUP_NAMES = {"A": "Coherent stave/ladder-wide mean shift",
+               "B": "Isolated chip/sensor mean shift",
+               "C": "Width-only change",
+               "D": "Mean and width change",
+               "E": "Statistics, fit or coverage issue"}
+
+
+def compress(numbers) -> str:
+    """Sorted numbers as ranges: [0, 1, 2, 5] -> "0-2, 5"."""
+    # Numbers first in order; anything else (a malformed value) after them.
+    values = sorted(set(numbers), key=lambda value: (
+        (1, 0, str(value)) if isinstance(value, str) else (0, value, "")))
+    parts: list[str] = []
+    start = previous = None
+    for value in values + [None]:
+        if (isinstance(value, int) and isinstance(previous, int)
+                and value == previous + 1):
+            previous = value
+            continue
+        if start is not None:
+            parts.append(str(start) if start == previous
+                         else f"{start}-{previous}")
+        start = previous = value
+    return ", ".join(parts)
+
+
+def describe(detector: str, layer, stave, chips: str, coords: str) -> str:
+    """One selector or group of entries in words, e.g.
+    "MVTX L1 stave 4, chips 0-8, rphi"."""
+    layer, stave, chips = str(layer), str(stave), str(chips)
+    if detector == "VERTEX":
+        bins = "all tracks" if chips == "-1" else f"bins {chips}"
+        return f"VERTEX {coords}, {bins}"
+    def several(word: str, values: str) -> str:
+        """'chip 5' but 'chips 0-8' and 'chips 2, 5'."""
+        plural = "," in values or re.search(r"\d\s*-\s*\d", values)
+        return f"{word}{'s' if plural else ''} {values}"
+
+    stave_word, chip_word = (("ladder", "sensor") if detector == "INTT"
+                             else ("stave", "chip"))
+    layer_text = "all layers" if layer == "all" else f"L{layer}"
+    stave_text = (f"all {stave_word}s" if stave == "all"
+                  else several(stave_word, stave))
+    chip_text = {"all": f"all {chip_word}s",
+                 "-1": f"{stave_word} row"}.get(chips,
+                                                several(chip_word, chips))
+    return f"{detector} {layer_text} {stave_text}, {chip_text}, {coords}"
+
+
+def describe_entries(finding: dict) -> str:
+    """The entries of a finding in words: selectors as the model wrote
+    them, single entries grouped by stave with their chips compressed."""
+    def text(value) -> str:
+        if isinstance(value, list):
+            return ", ".join(str(item) for item in value)
+        return "all" if str(value).strip().lower() == "all" else str(value)
+
+    selectors = finding.get("entry_selectors") or finding.get("entries") or []
+    parts, singles = [], {}
+    for selector in selectors:
+        if not isinstance(selector, dict):
+            continue
+        if any(is_wide(selector.get(key), key in INDEX_KEYS)
+               for key in ENTRY_KEYS):
+            parts.append(describe(str(selector.get("detector")).upper(),
+                                  text(selector.get("layer")),
+                                  text(selector.get("stave")),
+                                  text(selector.get("chip")),
+                                  text(selector.get("coord"))))
+            continue
+        detector, layer, stave, chip, coord = entry_key(
+            selector.get(key) for key in ENTRY_KEYS)
+        singles.setdefault((detector, layer, stave, coord), set()).add(chip)
+    # Staves with the same chips in several coordinates share one line.
+    coords: dict[tuple, list[str]] = {}
+    for (detector, layer, stave, coord), chips in singles.items():
+        coords.setdefault((detector, layer, stave, compress(chips)),
+                          []).append(coord)
+    parts += [describe(detector, layer, stave, chips, ", ".join(coord_list))
+              for (detector, layer, stave, chips), coord_list
+              in coords.items()]
+    count = len(finding.get("entries") or [])
+    return "; ".join(parts) + f" ({count} entr{'y' if count == 1 else 'ies'})"
+
+
+def grouped_findings_table(findings: dict | None) -> str:
+    """The Grouped findings section, rendered from the findings block."""
+    rows = [finding for finding in (findings or {}).get("findings") or []
+            if isinstance(finding, dict)]
+    if not rows:
+        return ("### Grouped findings\n\nNo structured findings; see the "
+                "validation line above.")
+
+    def cell(value) -> str:
+        return str(value).replace("|", "\\|").replace("\n", "<br>").strip()
+
+    lines = ["### Grouped findings", "",
+             "| Finding | Group | Entries | Evidence |", "|---|---|---|---|"]
+    for finding in rows:
+        group = finding.get("group")
+        lines.append("| " + " | ".join(cell(value) for value in (
+            f"{finding.get('id')}: {finding.get('title', '')}",
+            f"{group}. {GROUP_NAMES.get(group, 'unknown group')}",
+            describe_entries(finding),
+            finding.get("evidence", ""))) + " |")
+    return "\n".join(lines)
+
+
+def with_findings_table(triage_text: str, findings: dict | None) -> str:
+    """Insert the Grouped findings table before "### Inspect first", or at
+    the end when the report has no such section."""
+    table = grouped_findings_table(findings)
+    match = re.search(r"^#+\s*Inspect first", triage_text, flags=re.MULTILINE)
+    if match is None:
+        return triage_text.rstrip() + "\n\n" + table
+    return (triage_text[:match.start()].rstrip() + "\n\n" + table + "\n\n"
+            + triage_text[match.start():])
+
+
 def build_report(summary: dict, flags_path: Path, summary_path: Path,
-                 model: str, triage_text: str, validation_text: str) -> str:
+                 model: str, triage_text: str, validation_text: str,
+                 findings: dict | None = None) -> str:
     reference = summary["inputs"]["reference"]
     comparison = summary["inputs"]["comparison"]
     criteria = summary["criteria"]
@@ -683,7 +903,7 @@ def build_report(summary: dict, flags_path: Path, summary_path: Path,
         f"{counts['not_comparable']} not comparable).",
         validation_text,
         "## AI triage",
-        triage_text,
+        with_findings_table(triage_text, findings),
     ]) + "\n"
 
 
@@ -743,8 +963,9 @@ def main() -> None:
         usage = {}
     stem = args.flags.stem.removeprefix("flags_")
     out_path = args.out or args.flags.with_name(f"triage_report_{stem}.md")
-    report_text, findings = split_findings(triage_text)
-    validation = validate_findings(findings)
+    report_text, written = split_findings(triage_text)
+    validation = validate_findings(written)
+    findings, _ = expand_entries(written)
     findings_path = args.flags.with_name(f"findings_{stem}.json")
     inputs = ComparisonData.summary["inputs"]
     findings_path.write_text(json.dumps({
@@ -760,7 +981,8 @@ def main() -> None:
     }, indent=2) + "\n")
     out_path.write_text(build_report(
         ComparisonData.summary, args.flags, args.summary, served_model,
-        report_text, validation_line(findings_path.name, validation)))
+        report_text, validation_line(findings_path.name, validation),
+        findings))
     print(f"Wrote {out_path} and {findings_path}")
     try_export(out_path, args.export)
     if args.usage_out:
