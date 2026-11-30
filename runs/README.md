@@ -8,8 +8,8 @@ folder:
 | Step | Files in `runs/<a>_vs_<b>/` |
 |---|---|
 | `stdiag.compare_runs` | `flags_*.csv`, `summary_*.json`, `report_*.md` |
-| `stdiag.triage_agent` | `triage_report_*.md`, `findings_*.json` |
-| `stdiag.review` | `review_*`, `dialogue_*`, expert answers and checks |
+| `stdiag.triage_agent` | `triage_report_*.md`, `findings_*.json` (+ `.pdf` / `.txt` with `--export`) |
+| `stdiag.review` | `review_*`, `dialogue_*`, expert answers and checks (+ `.pdf` / `.txt` with `--export`) |
 
 **Running the same comparison again deletes `runs/<a>_vs_<b>/` and writes it
 afresh**, so the triage and review files of the earlier run are removed too,

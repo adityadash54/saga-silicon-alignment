@@ -150,6 +150,16 @@ def test_decide_is_logged(monkeypatch, findings_file):
     assert "[needs-info]" in cli(monkeypatch, "list", str(findings_file))
     log = findings_file.with_name("review_Iter0_vs_Iter1.md").read_text()
     assert "check cluster size" in log
+    assert not findings_file.with_name("review_Iter0_vs_Iter1.txt").exists()
+
+
+def test_decide_with_export(monkeypatch, findings_file):
+    pytest.importorskip("markdown_it")
+    output = cli(monkeypatch, "--export", "txt", "decide", str(findings_file),
+                 "F2", "accept", "--note", "looks fine")
+    text = findings_file.with_name("review_Iter0_vs_Iter1.txt").read_text()
+    assert "review_Iter0_vs_Iter1.txt" in output
+    assert "looks fine" in text and "**" not in text
 
 
 def test_status_block_after_an_earlier_json_block():

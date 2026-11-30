@@ -185,6 +185,7 @@ source .venv/bin/activate
 
 python -m pip install --upgrade pip
 pip install -e ".[dev]"
+pip install -e ".[report]"   # optional: --export pdf/txt of the AI reports
 git clone https://github.com/millepede-project/millepede-ii.git docs/Millepede/millepede-ii
 python -m stdiag.fetch_tracking_docs --update-acts
 cp maps/labels.example.csv labels.csv
@@ -360,6 +361,14 @@ less $RUN/triage_report_*.md
 ```
 
 The report header must say `validation passed`.
+
+The report is always Markdown, because code reads it. For a copy that is
+easier to read or share, add `--export pdf` (or `--export txt`, repeatable)
+to the triage command; it writes `triage_report_*.pdf` / `.txt` next to the
+`.md`. The `.txt` has no Markdown markup, and its tables are written as
+labelled records. An existing report can be converted with
+`python -m stdiag.export_report $RUN/triage_report_*.md --to pdf`. Both need
+`pip install -e ".[report]"`.
 
 To choose the model and effort, add `--model` and `--effort`:
 
@@ -672,7 +681,10 @@ State is saved after every turn (`dialogue_*.json`); the transcript is
 `dialogue_*.md`; everything the reviewer does is logged in `review_*.json` /
 `review_*.md`. `review ask --no-dialogue` gives a single coresoftware expert
 answer, and `review check` runs a one-off tracking expert review of any
-answer or transcript.
+answer or transcript. With `--export pdf` (or `txt`) before the command, for
+example `python -m stdiag.review --export pdf ask $RUN/findings_*.json F1`,
+every report the command writes and the review log also get a `.pdf` / `.txt`
+copy, refreshed after every round.
 
 ## Literature retrieval for the tracking expert (agentic RAG)
 

@@ -68,6 +68,12 @@ expert_*.md
 check_*.md
 dialogue_*.md
 dialogue_*.json
+# --export copies of the AI reports (*.pdf is ignored above)
+triage_report_*.txt
+review_*.txt
+expert_*.txt
+check_*.txt
+dialogue_*.txt
 synthetic/output/
 synthetic/pipeline_output/
 synthetic/stavechip_demo/output/

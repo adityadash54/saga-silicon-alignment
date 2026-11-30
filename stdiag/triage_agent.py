@@ -27,6 +27,8 @@ Usage:
   python -m stdiag.triage_agent flags_Iter0_vs_Iter1.csv summary_Iter0_vs_Iter1.json --dry-run
   python -m stdiag.triage_agent flags_Iter0_vs_Iter1.csv summary_Iter0_vs_Iter1.json \
       --backend claude-code
+Add --export pdf (or txt, repeatable) for a copy of the Markdown report
+(stdiag/export_report.py).
 """
 
 from __future__ import annotations
@@ -46,6 +48,7 @@ import numpy as np
 import pandas as pd
 
 from stdiag.compare_runs import stave_row_mask
+from stdiag.export_report import try_export
 from stdiag.json_block import final_json_block
 
 DEFAULT_MODEL = "claude-opus-5-5"
@@ -709,6 +712,9 @@ def main() -> None:
     parser.add_argument("--usage-out", type=Path,
                         help="write the run's model, tokens, cost and time "
                              "as JSON (claude-code backend)")
+    parser.add_argument("--export", action="append", choices=["txt", "pdf"],
+                        help="also write the report as .txt or .pdf next to "
+                             "the .md (repeatable; needs the [report] extra)")
     args = parser.parse_args()
 
     ComparisonData.flags = with_entries_columns(pd.read_csv(
@@ -756,6 +762,7 @@ def main() -> None:
         ComparisonData.summary, args.flags, args.summary, served_model,
         report_text, validation_line(findings_path.name, validation)))
     print(f"Wrote {out_path} and {findings_path}")
+    try_export(out_path, args.export)
     if args.usage_out:
         args.usage_out.write_text(json.dumps(usage, indent=2) + "\n")
     if not validation["passed"]:

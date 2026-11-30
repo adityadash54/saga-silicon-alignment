@@ -20,6 +20,8 @@ Commands:
   python -m stdiag.review check  findings_Iter0_vs_Iter1.json F3 [--answer FILE] [--dry-run]
   python -m stdiag.review decide findings_Iter0_vs_Iter1.json F3 accept|reject|needs-info
                           --note "..."
+  python -m stdiag.review --export pdf ask findings_Iter0_vs_Iter1.json F3
+                          (also writes .pdf copies of the reports and log)
 
 `ask` starts a dialogue (expert_dialogue.py): the coresoftware expert and
 the tracking expert exchange up to 3 turns each per round. It stops when
@@ -58,6 +60,7 @@ from stdiag import expert_dialogue
 from stdiag.coresoftware_expert import (DEFAULT_MODEL, DEFAULT_REPO,
                                         LOCAL_DIFF_KEY, ask_expert,
                                         prepare_repo)
+from stdiag.export_report import try_export
 from stdiag.range_clone import git_environment
 from stdiag.tracking_expert import check_answer
 
@@ -331,6 +334,14 @@ def command_ask(args) -> None:
         "reviewer": args.reviewer, "revision": json.dumps(revision),
         "repo": str(repo), "answer_file": answer_path.name})
     print(f"Wrote {answer_path}")
+    export_outputs(args, answer_path)
+
+
+def export_outputs(args, *paths: Path) -> None:
+    """With --export, also write the given reports and the review log as
+    .txt/.pdf next to their .md (a failed export only warns)."""
+    for path in (*paths, log_paths(args.findings)[1]):
+        try_export(path, args.export)
 
 
 def log_dialogue(args, findings: dict, finding: dict, state: dict,
@@ -347,6 +358,7 @@ def log_dialogue(args, findings: dict, finding: dict, state: dict,
           f"{state_path.with_name(state['transcript'])}")
     if state["question_for_human"]:
         print(f"Question for you: {state['question_for_human']}")
+    export_outputs(args, state_path.with_name(state["transcript"]))
 
 
 def command_continue(args) -> None:
@@ -424,6 +436,7 @@ def command_check(args) -> None:
         "reviewer": args.reviewer, "answer_file": answer_path.name,
         "check_file": check_path.name})
     print(f"Wrote {check_path}")
+    export_outputs(args, check_path)
 
 
 def command_decide(args) -> None:
@@ -434,6 +447,7 @@ def command_decide(args) -> None:
         "reviewer": args.reviewer, "decision": args.decision,
         "note": args.note})
     print(f"Recorded {args.decision} for {finding['id']}.")
+    export_outputs(args)
 
 
 def main() -> None:
@@ -441,6 +455,11 @@ def main() -> None:
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--reviewer", default=getpass.getuser())
+    parser.add_argument("--export", action="append", choices=["txt", "pdf"],
+                        help="also write each report this command writes, and "
+                             "the review log, as .txt or .pdf next to the .md "
+                             "(repeatable; give it before the command; needs "
+                             "the [report] extra)")
     commands = parser.add_subparsers(dest="command", required=True)
 
     list_parser = commands.add_parser("list")
