@@ -200,28 +200,25 @@ def test_export_txt(tmp_path, synthetic_outputs, monkeypatch):
     assert (tmp_path / "triage_report_Iter0_vs_Iter1.md").exists()
 
 
-@pytest.mark.parametrize("stdout, expected_text, expected_models", [
-    (json.dumps({"result": "Report text", "is_error": False,
-                 "modelUsage": {"claude-opus-5-5": {}},
-                 "usage": {"input_tokens": 10, "output_tokens": 5},
-                 "total_cost_usd": 0.01, "duration_ms": 1200,
-                 "num_turns": 1, "subtype": "success"}),
+@pytest.mark.parametrize("reply, expected_text, expected_models", [
+    ({"type": "result", "result": "Report text", "is_error": False,
+      "modelUsage": {"claude-opus-5-5": {}},
+      "usage": {"input_tokens": 10, "output_tokens": 5},
+      "total_cost_usd": 0.01, "duration_ms": 1200,
+      "num_turns": 1, "subtype": "success", "tool_calls": 0},
      "Report text", ["claude-opus-5-5"]),
-    ("Plain text answer", "Plain text answer", []),
+    ({"type": "result", "result": " Plain text answer \n", "tool_calls": 0},
+     "Plain text answer", []),
 ])
-def test_claude_code_output_parsing(monkeypatch, synthetic_outputs, stdout,
+def test_claude_code_output_parsing(monkeypatch, synthetic_outputs, reply,
                                     expected_text, expected_models):
-    class Result:
-        returncode, stderr = 0, ""
-
-    Result.stdout = stdout
     triage_agent.ComparisonData.flags = __import__("pandas").read_csv(
         synthetic_outputs / "flags_Iter0_vs_Iter1.csv")
     summary = json.loads(
         (synthetic_outputs / "summary_Iter0_vs_Iter1.json").read_text())
     monkeypatch.setattr(triage_agent.shutil, "which", lambda name: "claude")
-    monkeypatch.setattr(triage_agent.subprocess, "run",
-                        lambda *args, **kwargs: Result)
+    monkeypatch.setattr(triage_agent, "stream_claude",
+                        lambda *args, **kwargs: reply)
     text, label, usage = triage_agent.run_triage_claude_code(
         summary, "claude-opus-5-5", None)
     assert text == expected_text
@@ -250,22 +247,19 @@ def test_notable_unflagged_with_nothing_notable(monkeypatch,
 
 @pytest.mark.parametrize("effort", ["xhigh", None])
 def test_claude_code_effort_flag(monkeypatch, synthetic_outputs, effort):
-    class Result:
-        returncode, stderr = 0, ""
-        stdout = json.dumps({"result": "Report text", "is_error": False})
-
     commands = []
 
-    def run(command, **kwargs):
+    def stream(command, *args, **kwargs):
         commands.append(command)
-        return Result
+        return {"type": "result", "result": "Report text", "is_error": False,
+                "tool_calls": 0}
 
     triage_agent.ComparisonData.flags = __import__("pandas").read_csv(
         synthetic_outputs / "flags_Iter0_vs_Iter1.csv")
     summary = json.loads(
         (synthetic_outputs / "summary_Iter0_vs_Iter1.json").read_text())
     monkeypatch.setattr(triage_agent.shutil, "which", lambda name: "claude")
-    monkeypatch.setattr(triage_agent.subprocess, "run", run)
+    monkeypatch.setattr(triage_agent, "stream_claude", stream)
     _, _, usage = triage_agent.run_triage_claude_code(
         summary, "claude-opus-5-5", effort)
     command = commands[0]
@@ -273,6 +267,8 @@ def test_claude_code_effort_flag(monkeypatch, synthetic_outputs, effort):
         assert "--effort" not in command
     else:
         assert command[command.index("--effort") + 1] == effort
+    assert command[command.index("--output-format") + 1] == "stream-json"
+    assert "--verbose" in command
     assert usage["effort"] == effort
 
 

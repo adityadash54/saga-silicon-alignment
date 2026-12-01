@@ -156,6 +156,11 @@ def test_claude_command_output_format():
     command = coresoftware_expert.claude_command("claude", "m", "high",
                                                  output_format="json")
     assert command[command.index("--output-format") + 1] == "json"
+    assert "--verbose" not in command
+    command = coresoftware_expert.claude_command(
+        "claude", "m", "high", output_format="stream-json")
+    assert command[command.index("--output-format") + 1] == "stream-json"
+    assert "--verbose" in command
 
 
 def test_later_fix_found_only_in_show_later_runs(example):
@@ -174,8 +179,8 @@ def test_usage_out_written(monkeypatch, tmp_path):
     monkeypatch.setattr(coresoftware_expert, "build_request",
                         lambda *args: "request")
     monkeypatch.setattr(coresoftware_expert, "find_claude", lambda: "claude")
-    monkeypatch.setattr(coresoftware_expert, "run_claude_json",
-                        lambda *args: ("answer", {"models": ["m"]}))
+    monkeypatch.setattr(coresoftware_expert, "run_claude_stream",
+                        lambda *args, **kwargs: ("answer", {"models": ["m"]}))
     usage = tmp_path / "usage.json"
     text = coresoftware_expert.ask_expert({}, {}, {}, tmp_path, "m", "high",
                                           usage_out=usage)

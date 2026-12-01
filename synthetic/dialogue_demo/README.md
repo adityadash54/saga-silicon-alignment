@@ -64,6 +64,9 @@ rm -rf "$DEMO_REPO" runs/_clones/${BASE:0:12}_${BRANCH:0:12}*
 - `make_branch.sh` clones `$STDIAG_CORESOFTWARE` (or `./coresoftware`) at
   its current HEAD, which becomes `BASE`; uncommitted changes in your
   checkout are not cloned. Your own checkout is not changed.
+- The triage and `review ask` print their progress to stderr while they
+  run (each expert's git commands, file reads, notes, and a closing line
+  with time and tokens). `--quiet` turns it off: `review --quiet ask ...`.
 - `--repo $DEMO_REPO` points only these commands at the demo clone, so
   `STDIAG_CORESOFTWARE` (and later real reviews) are not affected.
 - The clone is always `runs/_demo_coresoftware_<case>`, and every path the demo

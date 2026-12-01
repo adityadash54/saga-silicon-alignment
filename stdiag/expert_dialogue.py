@@ -29,6 +29,7 @@ import uuid
 from pathlib import Path
 
 from stdiag import coresoftware_expert, tracking_expert
+from stdiag.agent_stream import progress, short
 from stdiag.json_block import final_json_block
 
 MAX_TURNS_PER_SIDE = 3
@@ -38,7 +39,8 @@ NAMES = {"coresoftware": "coresoftware expert",
 STATUSES = {"continue", "converged", "needs_human"}
 
 # Replaceable in tests; each takes (text, session_id, resume, repo, model,
-# effort) and returns the agent's reply.
+# effort) and returns the agent's reply. In configuration mode the
+# coresoftware turn also gets configuration=True.
 TURN_FUNCTIONS = {"coresoftware": coresoftware_expert.expert_turn,
                   "tracking": tracking_expert.tracking_turn}
 
@@ -142,12 +144,26 @@ def run(state: dict, state_path: Path) -> dict:
 
         text = turn_text(state, agent)
         resume = state["started"][agent]
+        # Same build on both sides: the coresoftware expert gets the
+        # configuration-mode system prompt on every turn.
+        extra = ({"configuration": True} if agent == "coresoftware"
+                 and coresoftware_expert.configuration_mode(
+                     state["initial"]["revision"]) else {})
+        progress(f"[round {state['round']}] {NAMES[agent]}, turn "
+                 f"{state['turns_this_round'][agent] + 1} of "
+                 f"{MAX_TURNS_PER_SIDE} (effort {state['effort']})")
         reply = TURN_FUNCTIONS[agent](
             text, state["sessions"][agent], resume, Path(state["repo"]),
-            state["model"], state["effort"])
+            state["model"], state["effort"], **extra)
         state["started"][agent] = True
         state["turns_this_round"][agent] += 1
         body, control, protocol_ok = parse_reply(reply)
+        progress(f"        status: {control['status']}"
+                 + ("" if protocol_ok else " (no valid status block)")
+                 + f" · summary: {short(control['summary'], 100)}")
+        if control["status"] == "needs_human":
+            progress("        question: "
+                     + short(control["question_for_human"], 100))
         turn = state["turns_this_round"][agent]
         state["turn_log"].append({
             "round": state["round"], "agent": agent, "turn": turn,
@@ -248,9 +264,10 @@ def dry_run_text(request: dict, revision: dict, labels: dict, repo: Path,
                  model: str, effort: str) -> str:
     """What the coresoftware expert would receive on turn 1."""
     command = coresoftware_expert.claude_command(
-        "claude", model, effort, session_id="<new-session-uuid>")
+        "claude", model, effort, session_id="<new-session-uuid>",
+        configuration=coresoftware_expert.configuration_mode(revision))
     return coresoftware_expert.describe_dry_run(
-        coresoftware_expert.EXPERT_PROMPT
+        coresoftware_expert.expert_prompt(revision)
         + coresoftware_expert.DIALOGUE_PROTOCOL,
         coresoftware_expert.build_request(request, revision, labels, repo)
         + f"\n\nYou have {MAX_TURNS_PER_SIDE} turn(s) left in round 1, "

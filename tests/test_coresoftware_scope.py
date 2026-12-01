@@ -103,3 +103,66 @@ def test_scope_paths_exist_in_the_real_checkout():
     missing = [path for entries in ce.TRACE_SCOPE.values()
                for path, _ in entries if not (ce.DEFAULT_REPO / path).exists()]
     assert missing == []
+
+
+def test_config_scope_paths_exist_in_the_real_checkout():
+    if not (ce.DEFAULT_REPO / ".git").exists():
+        pytest.skip("no coresoftware checkout")
+    if not (ce.DEFAULT_REPO / "offline/packages/tpctrackreco").exists():
+        pytest.skip("coresoftware checkout older than the tier 3 packages")
+    missing = [path for entries in ce.CONFIG_SCOPE.values()
+               for path, _ in entries if not (ce.DEFAULT_REPO / path).exists()]
+    assert missing == []
+
+
+def test_set_configuration(tmp_path):
+    config = tmp_path / "config.md"
+    config.write_text("FLAG_A=0 vs FLAG_A=1\n")
+    same = {"from": "abc", "to": "abc"}
+    assert "pass --config-diff" in ce.set_configuration(dict(same), {}, None)
+    assert "not found" in ce.set_configuration(dict(same), {},
+                                               tmp_path / "missing.md")
+    request = {}
+    assert ce.set_configuration(same, request, config) is None
+    assert same["mode"] == "configuration"
+    assert request[ce.CONFIGURATION_KEY] == "FLAG_A=0 vs FLAG_A=1\n"
+    # Two builds: the difference is only extra information, no mode change.
+    two, request = {"from": "abc", "to": "def"}, {}
+    assert ce.set_configuration(two, request, config) is None
+    assert "mode" not in two and ce.CONFIGURATION_KEY in request
+    window = {"since": "2026-06-01", "until": "now"}
+    assert ce.set_configuration(window, {}, None) is None
+
+
+def test_configuration_request_has_tier_3_and_no_commit_list(scoped_repo):
+    repo, base, hashes = scoped_repo
+    finding = {"id": "F1",
+               ce.CONFIGURATION_KEY: "# Chains\nFLAG_A=0 vs FLAG_A=1"}
+    revision = {"from": "HEAD", "to": "HEAD", "mode": "configuration"}
+    text = ce.build_request(finding, revision, {}, repo)
+    assert "## Configuration difference" in text
+    assert "FLAG_A=0 vs FLAG_A=1" in text
+    assert "\n### Chains\n" in text                         # heading demoted
+    assert "### Tier 3 paths" in text
+    assert "`offline/packages/tpctrackreco`" in text
+    assert "## Scope and commits along" not in text
+    assert not any(f"- {short} " in text for short in hashes.values())
+    # The difference is a section of its own, not part of the finding JSON.
+    finding_json = text.split("## Versions to compare")[0]
+    assert ce.CONFIGURATION_KEY not in finding_json
+
+
+def test_prompt_follows_the_mode():
+    configuration = {"from": "a", "to": "a", "mode": "configuration"}
+    assert ce.expert_prompt(configuration) is ce.CONFIG_PROMPT
+    assert ce.expert_prompt({"from": "a", "to": "b"}) is ce.EXPERT_PROMPT
+    command = ce.claude_command("claude", "m", "high", configuration=True)
+    assert command[-1] == ce.CONFIG_PROMPT
+    assert ce.claude_command("claude", "m", "high")[-1] == ce.EXPERT_PROMPT
+    assert ce.CONFIG_NOT_FOUND in ce.CONFIG_PROMPT
+    assert "{not_found}" not in ce.CONFIG_PROMPT
+    # Tier 3 local changes are kept only in configuration mode.
+    diff = ("diff --git a/offline/packages/trackreco/PHCASeeding.cc "
+            "b/offline/packages/trackreco/PHCASeeding.cc\n+change\n")
+    assert ce.filter_diff(diff)[0] == ""
+    assert "+change" in ce.filter_diff(diff, with_config=True)[0]

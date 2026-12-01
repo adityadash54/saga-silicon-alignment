@@ -417,6 +417,9 @@ python -m stdiag.triage_agent $RUN/flags_*.csv $RUN/summary_*.json --backend cla
   `claude -p`, overriding your Claude Code effort setting).
 - `--usage-out` writes the model that served the run, the effort, tokens,
   cost and time to a JSON file (claude-code backend only).
+- While the claude-code backend runs, progress is printed to stderr: a
+  "still thinking" line every 30 s and a final line with time and tokens.
+  `--quiet` (or `STDIAG_QUIET=1`) turns it off.
 
 **4. Review.**
 
@@ -445,7 +448,13 @@ python -m stdiag.review decide $RUN/findings_*.json F1 accept --note "confirmed 
   ranked hypotheses (commit, file and line, mechanism, test), and the
   tracking expert checks them against the ACTS and Millepede-II
   documentation, for up to 3 turns each per round. The transcript is
-  written to `dialogue_*.md` next to the findings file.
+  written to `dialogue_*.md` next to the findings file. While it runs, each
+  turn prints its progress to stderr: a header, every tool call (git
+  command, file read, search) with the elapsed time, refused commands, the
+  agent's short notes, a "still thinking" line after 30 s of silence, and a
+  closing line with time, tool calls, tokens, status and summary. Nothing
+  of this is saved. `review --quiet ask ...` (or `STDIAG_QUIET=1`) turns it
+  off.
 - `decide F1 accept|reject|needs-info --note "..."` records your conclusion
   and its evidence in `review_*.json` and `review_*.md`. It checks nothing,
   so use the note to say how you confirmed the cause, for example by

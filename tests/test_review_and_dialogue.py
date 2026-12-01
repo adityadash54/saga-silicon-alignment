@@ -28,9 +28,11 @@ def scripted(monkeypatch):
         queue = iter(replies)
 
         def make(agent):
-            def turn(text, session_id, resume, repo, model, effort):
+            def turn(text, session_id, resume, repo, model, effort,
+                     **options):
                 calls.append({"agent": agent, "text": text,
-                              "session": session_id, "resume": resume})
+                              "session": session_id, "resume": resume,
+                              "options": options})
                 return next(queue)
             return turn
         monkeypatch.setattr(expert_dialogue, "TURN_FUNCTIONS",
@@ -77,6 +79,39 @@ def test_converges(monkeypatch, findings_file, git_repo, scripted):
     assert turns(state) == ["C1:continue", "T1:continue", "C2:converged"]
     assert [call["resume"] for call in calls] == [False, False, True]
     assert "Hypothesis H1" in calls[1]["text"]
+
+
+def test_same_build_needs_a_configuration_difference(monkeypatch,
+                                                      findings_file, git_repo,
+                                                      scripted):
+    repo, commits = git_repo
+    same = (commits[1], commits[1])
+    assert "pass --config-diff" in ask(monkeypatch, findings_file, "F1",
+                                       repo, same)
+
+    config = findings_file.with_name("config.md")
+    config.write_text("Reference: FLAG_A=0 selects module A.\n"
+                      "Comparison: FLAG_A=1 selects module B.\n")
+    calls = scripted([reply("continue", body="Hypothesis: module B"),
+                      reply("continue"), reply("converged")])
+    cli(monkeypatch, "ask", str(findings_file), "F1", "--repo", str(repo),
+        "--from", same[0], "--to", same[1], "--config-diff", str(config))
+    state = latest_state(findings_file)
+    assert state["initial"]["revision"]["mode"] == "configuration"
+    # The coresoftware expert gets the configuration prompt on every turn,
+    # the tracking expert never; both see the configuration difference.
+    assert [call["options"] for call in calls] == [
+        {"configuration": True}, {}, {"configuration": True}]
+    assert "## Configuration difference" in calls[0]["text"]
+    assert "FLAG_A=1 selects module B" in calls[0]["text"]
+    assert "## Configuration difference" in calls[1]["text"]
+    assert "Tier 3 paths" in calls[0]["text"]
+
+    # check passes the recorded configuration difference on as well.
+    monkeypatch.setattr(review, "check_answer",
+                        lambda request, *rest: json.dumps(request))
+    printed = cli(monkeypatch, "check", str(findings_file), "F1", "--dry-run")
+    assert "FLAG_A=1 selects module B" in printed
 
 
 def test_limit_pause_and_continue(monkeypatch, findings_file, git_repo,

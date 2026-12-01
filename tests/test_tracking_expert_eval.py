@@ -86,6 +86,9 @@ def test_verdict_protocol_only_in_one_shot_mode():
     json_command = tracking_expert.claude_command(
         "claude", "model", "high", output_format="json")
     assert json_command[json_command.index("--output-format") + 1] == "json"
+    stream_command = tracking_expert.claude_command(
+        "claude", "model", "high", output_format="stream-json")
+    assert "--verbose" in stream_command
 
 
 def test_run_claude_json_reads_usage(monkeypatch, tmp_path):

@@ -28,6 +28,15 @@ commit can be given as a diff per label (labels.csv column local_diff).
 With a date window (--since, fallback) it runs in the full checkout as
 before and also checks uncommitted changes there.
 
+Configuration mode: when both inputs were built from the same coresoftware
+commit (--from equal to --to) and differ only in their configuration (for
+example the seeding chain selected by a macro flag), no commit can explain
+the difference. The request then carries a description of the
+configuration difference (review.py ask --config-diff), the scope adds
+tier 3 (CONFIG_SCOPE: the reconstruction chain upstream of the track
+sample), and CONFIG_PROMPT asks for hypotheses naming the module or
+setting, with file:line at that commit, instead of a commit.
+
 Sent to Anthropic: the finding (detector/layer/stave/chip, fitted numbers),
 the label information from labels.csv (and local diffs, in-scope parts),
 the code map, and the coresoftware code and git history the agent reads.
@@ -37,12 +46,15 @@ under collaboration policy.
 Normally called through review.py; standalone use:
   python -m stdiag.coresoftware_expert finding.json --from <rev> --to <rev>
   python -m stdiag.coresoftware_expert finding.json --since 2026-06-01 [--dry-run]
+  python -m stdiag.coresoftware_expert finding.json --from <rev> --to <rev> \\
+      --config-diff config.md      (same revision twice: configuration mode)
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import re
 import shlex
 import shutil
 import subprocess
@@ -50,6 +62,7 @@ import sys
 from pathlib import Path
 
 from stdiag import paths
+from stdiag.agent_stream import run_claude_stream
 from stdiag.paths import CODE_MAP, CORESOFTWARE
 from stdiag.range_clone import (EXCLUDE_SHARED, SHARED_GLOB, RangeCloneError,
                                 git_environment, range_clone)
@@ -107,9 +120,50 @@ TRACE_SCOPE = {
          "clusterizer"),
     ],
 }
+TRACKRECO = "offline/packages/trackreco"
+# Configuration mode only: the reconstruction chain upstream of the track
+# sample that reaches MakeMilleFiles (seeding, TPC clustering, matching,
+# cleaning and pruning). A macro setting that swaps or reconfigures these
+# modules changes which tracks and clusters enter the fit.
+CONFIG_SCOPE = {
+    "tier 3": [
+        ("offline/packages/tpctrackreco",
+         "PolySeed TPC chain: Tpc_ModuleTrackReco, Tpc_AssembledTrackReco, "
+         "Tpc_PolyClusterizer, Tpc_PolyTrackReco, Tpc_PolyTrackVertexer, "
+         "TpcCrossingFinder (crossing decision), TpcPolyTrackSeedConverter, "
+         "TpcPolyClusterTrkrClusterConverter"),
+        ("offline/packages/PHGarfield",
+         "PHGarfield: TPC step of the PolySeed chain"),
+        ("offline/packages/tpc/TpcClusterizer.cc",
+         "standard TPC clusterizer (TRKR_CLUSTER for the TPC)"),
+        ("offline/packages/tpc/TpcClusterizer.h", "same"),
+        *[(f"{TRACKRECO}/{name}{suffix}", reason if suffix == ".cc" else "same")
+          for name, reason in (
+              ("PHCASeeding", "CA TPC seeding"),
+              ("PHSimpleKFProp", "Kalman propagation of the CA TPC seeds"),
+              ("PrelimDistortionCorrection",
+               "preliminary distortion correction and refit of TPC seeds"),
+              ("PHActsSiliconSeeding", "silicon seeding"),
+              ("PHSiliconSeedMerger", "merging of silicon seeds"),
+              ("PHSiliconTpcTrackMatching",
+               "silicon-TPC seed matching and crossing assignment"),
+              ("PHMicromegasTpcTrackMatching", "TPOT matching of TPC seeds"),
+              ("PHTrackCleaner", "duplicate track removal after the fit"),
+              ("PHTrackPruner", "track selection kept for the alignment"))
+          for suffix in (".cc", ".h")],
+        ("offline/packages/TrackingDiagnostics/TrackSeedTrackMapConverter.cc",
+         "converts seeds to SvtxTrackMap (silicon-seed track map)"),
+        ("offline/packages/TrackingDiagnostics/TrackSeedTrackMapConverter.h",
+         "same"),
+    ],
+}
+CONFIGURATION_KEY = "configuration_difference"
+MAX_CONFIGURATION_CHARS = 40000
 NOT_FOUND = ("The reason could not be found from the changes in "
              "offline/packages/TrackerMillepedeAlignment/ or the files it "
              "depends on.")
+CONFIG_NOT_FOUND = ("The reason could not be found in the code that the "
+                    "configuration difference selects or sets.")
 MAX_LISTED_COMMITS = 150
 MAX_LATER_COMMITS = 60
 MAX_LOCAL_DIFF_CHARS = 20000
@@ -258,6 +312,84 @@ finding, with what they show; "None listed" when the request has none)
 ### Commands run  (the git commands used, so a human can reproduce them)
 """.replace("{not_found}", NOT_FOUND)
 
+CONFIG_PROMPT = """\
+You are an sPHENIX tracking and alignment software expert investigating the \
+coresoftware git repository in the current directory. You are read-only: \
+use Read, Grep, Glob and read-only git commands (git log, show, diff, blame, \
+rev-parse, merge-base, branch for listing, ls-files, status; git grep is not \
+available: use Grep on the working tree). Never try to modify anything. Run \
+every git command as its own Bash call, in the plain form `git <command> \
+...`: no `;`, `&&`, `||`, pipes, redirection, `cd`, `echo` or `$?`; such \
+commands are refused. A refusal applies only to that command form: Bash \
+stays available, so run the commands one at a time.
+
+You receive one finding from a comparison of MVTX/INTT local residual \
+distributions between a reference input and a comparison input. Both inputs \
+were built from the SAME coresoftware commit (the current directory is \
+checked out at it; its history is cut, so git log shows little or nothing). \
+No commit can explain the difference. The two inputs differ in their \
+configuration, described under "Configuration difference" in the request \
+(for example macro flags that select a different seeding chain). Explain \
+the finding from that difference and the code it selects or sets.
+
+Scope (strict): the residuals in the ntp tree are written by \
+offline/packages/TrackerMillepedeAlignment/MakeMilleFiles.cc. In scope are \
+tier 1 (TrackerMillepedeAlignment), tier 2 (the code MakeMilleFiles depends \
+on) and tier 3 (the reconstruction chain upstream of the track sample: \
+seeding, TPC clustering, silicon-TPC matching, crossing determination, \
+track cleaning and pruning). The request lists these paths and why. Do not \
+search the rest of the repository except to locate a module named in the \
+configuration difference.
+
+Task:
+1. From the configuration difference, list the modules and settings that \
+differ between the reference and the comparison chain (module present on one \
+side only, or a different setting), and the nodes each one writes.
+2. For each difference, read its code in the current directory and trace \
+how it changes what reaches MakeMilleFiles: which tracks exist and pass the \
+selection (seed efficiency, fake or duplicate rate, pruner and cleaner \
+cuts), which clusters the fit uses (TPC clusters from a different \
+clusterizer change the full fit and so the silicon states), the bunch \
+crossing or t0 assigned to a track (it moves INTT and TPC z), the \
+silicon-TPC matching, the vertex and the DCA. Then decide whether it could \
+produce the observed signature: which detector, layers, staves or chips, \
+which coordinate (local r-phi or z), mean shift vs width change, entries, \
+size and sign. Residual = measurement - fitted state (see the code map).
+3. Remember the residual chain after the seeds is the same code on both \
+sides (tiers 1 and 2): a difference must come from what the seeds and \
+clusters feed into it, or from a setting that differs.
+4. Local changes: if the request has a "Local changes" section, treat it as \
+part of that build.
+5. If nothing that the configuration difference selects or sets explains \
+the finding, say exactly: "{not_found}" Then list other non-code causes to \
+check (alignment parameter file or TRACKINGALIGNMENT tag, masks, input \
+sample and statistics) from the known configuration.
+
+Rules:
+- Cite only modules, files and lines you have actually inspected, at the \
+checked-out commit, and the macro lines given in the configuration \
+difference. Never invent a commit hash; there is no commit to blame.
+- In the Hypotheses table the "commit" column holds the module or setting \
+(for example "module: PHCASeeding (reference only)" or "setting: X=1 vs \
+X=0"), and "side" says which input has it.
+- State confidence plainly (high / medium / low) and why.
+- Propose a test that separates the hypotheses, for example rerunning one \
+input with a single module or setting swapped, or comparing the track \
+sample (entries per stave, pT, crossing) between the inputs.
+
+Answer in Markdown with these sections:
+### Summary
+### Hypotheses  (table: rank, tier, module or setting, side, files:lines, \
+mechanism, fit to the signature, test to confirm, confidence; or the \
+sentence above when nothing in scope explains the finding)
+### Examined and ruled out  (modules or settings looked at and why they do \
+not fit)
+### Later changes  (later fixes or messages that bear on the finding; "None \
+listed" when the request has none)
+### Non-code causes to check
+### Commands run  (the git commands used, so a human can reproduce them)
+""".replace("{not_found}", CONFIG_NOT_FOUND)
+
 DIALOGUE_PROTOCOL = """
 You are in a dialogue with another expert; a script relays messages between \
 you. End every turn with one fenced ```json block and nothing after it:
@@ -347,6 +479,41 @@ def explicit_versions(revision: dict) -> bool:
     return bool(revision.get("from") and revision.get("to"))
 
 
+def configuration_mode(revision: dict) -> bool:
+    """Same build on both sides: explain a configuration difference."""
+    return revision.get("mode") == "configuration"
+
+
+def expert_prompt(revision: dict) -> str:
+    return CONFIG_PROMPT if configuration_mode(revision) else EXPERT_PROMPT
+
+
+def same_build(revision: dict) -> bool:
+    return explicit_versions(revision) and revision["from"] == revision["to"]
+
+
+def set_configuration(revision: dict, request: dict,
+                      config_path: Path | None) -> str | None:
+    """Add the configuration difference to the request and, for the same
+    build on both sides, switch the revision to configuration mode.
+
+    Returns an error message, or None. With two different builds a
+    configuration difference is sent as extra known configuration.
+    """
+    if config_path is not None:
+        if not config_path.is_file():
+            return f"--config-diff file not found: {config_path}"
+        request[CONFIGURATION_KEY] = config_path.read_text(errors="replace")
+    if same_build(revision):
+        if not (request.get(CONFIGURATION_KEY) or "").strip():
+            return (f"both inputs were built from the same coresoftware "
+                    f"commit ({revision['from']}), so no commit can explain "
+                    "the difference; pass --config-diff FILE describing how "
+                    "their configuration differs (configuration mode)")
+        revision["mode"] = "configuration"
+    return None
+
+
 def revision_arguments(revision: dict) -> list[str]:
     """git log arguments selecting the commits of the builds or window.
 
@@ -418,9 +585,16 @@ def has_later(repo: Path) -> bool:
         env=git_environment(repo)).returncode == 0
 
 
-def later_commits(repo: Path, revision: dict) -> list[dict]:
+def scope_paths(with_config: bool = False) -> list[str]:
+    scopes = [TRACE_SCOPE] + ([CONFIG_SCOPE] if with_config else [])
+    return [path for scope in scopes for entries in scope.values()
+            for path, _ in entries]
+
+
+def later_commits(repo: Path, revision: dict,
+                  with_config: bool = False) -> list[dict]:
     """In-scope commits of the ref `later` that are in neither build."""
-    paths = [path for entries in TRACE_SCOPE.values() for path, _ in entries]
+    paths = scope_paths(with_config)
     found = logged_commits(repo, ["later", "--not", revision["from"],
                                   revision["to"], f"--glob={SHARED_GLOB}"],
                            paths)
@@ -484,18 +658,62 @@ def traced_commits_section(repo: Path, revision: dict) -> str:
     return "\n".join(lines)
 
 
-def in_scope_path(name: str) -> bool:
+def configuration_scope_section(repo: Path, revision: dict) -> str:
+    """Configuration mode: the scope (tiers 1-3) without a commit list, and
+    the later changes as evidence."""
+    lines = ["## Scope along the MakeMilleFiles chain (configuration mode)",
+             f"Both inputs were built from the same commit "
+             f"({revision.get('to', '?')}), so there are no commits between "
+             "the builds. Only these paths are in scope (see the system "
+             "prompt)."]
+    for tier, entries in {**TRACE_SCOPE, **CONFIG_SCOPE}.items():
+        lines.append(f"\n### {tier.capitalize()} paths")
+        lines += [f"- `{path}`: {reason}" for path, reason in entries]
+    if has_later(repo):
+        try:
+            later = later_commits(repo, revision, with_config=True)
+        except (subprocess.CalledProcessError, OSError):
+            later = None
+        lines.append("\n### Later changes: in-scope commits of the upstream "
+                     "checkout not in the build (ref `later`; evidence only, "
+                     f"never a hypothesis) ({len(later or [])}, newest first)")
+        if later is None:
+            lines.append("Could not be listed; use git log later --not "
+                         "comparison on these paths.")
+        elif not later:
+            lines.append("None.")
+        else:
+            lines += [commit_line(item) for item in later[:MAX_LATER_COMMITS]]
+    return "\n".join(lines)
+
+
+def configuration_section(request: dict) -> str | None:
+    """The description of how the two inputs' configuration differs."""
+    text = (request.get(CONFIGURATION_KEY) or "").strip()
+    if not text:
+        return None
+    if len(text) > MAX_CONFIGURATION_CHARS:
+        text = (text[:MAX_CONFIGURATION_CHARS]
+                + f"\n... cut at {MAX_CONFIGURATION_CHARS} characters")
+    # Its Markdown headings go below this section's level.
+    text = re.sub(r"^(#{1,4}) ", r"##\1 ", text, flags=re.MULTILINE)
+    return ("## Configuration difference between the inputs (given by the "
+            "reviewer; macro settings, not code in this repository)\n" + text)
+
+
+def in_scope_path(name: str, with_config: bool = False) -> bool:
     return any(name == path or name.startswith(path + "/")
-               for entries in TRACE_SCOPE.values() for path, _ in entries)
+               for path in scope_paths(with_config))
 
 
-def filter_diff(text: str) -> tuple[str, list[str]]:
+def filter_diff(text: str, with_config: bool = False) -> tuple[str, list[str]]:
     """The in-scope file blocks of a git diff, and the other files' names."""
     kept, others, block, name = [], [], [], None
     for line in text.splitlines(keepends=True) + ["diff --git END END\n"]:
         if line.startswith("diff --git "):
             if name is not None:
-                (kept.append("".join(block)) if in_scope_path(name)
+                (kept.append("".join(block))
+                 if in_scope_path(name, with_config)
                  else others.append(name))
             parts = line.split()
             name = parts[-1][2:] if parts[-1].startswith("b/") else parts[-1]
@@ -505,19 +723,21 @@ def filter_diff(text: str) -> tuple[str, list[str]]:
     return "".join(kept), others
 
 
-def local_diff_section(labels: dict) -> str | None:
+def local_diff_section(labels: dict,
+                       with_config: bool = False) -> str | None:
     """Local edits each build had beyond its commit (in-scope parts)."""
     parts = []
+    tiers = "tier 1, 2 or 3" if with_config else "tier 1 or tier 2"
     for label, row in labels.items():
         text = (row or {}).get(LOCAL_DIFF_KEY) if isinstance(row, dict) else None
         if not text:
             continue
-        kept, others = filter_diff(text)
+        kept, others = filter_diff(text, with_config)
         if len(kept) > MAX_LOCAL_DIFF_CHARS:
             kept = (kept[:MAX_LOCAL_DIFF_CHARS]
                     + f"\n... cut at {MAX_LOCAL_DIFF_CHARS} characters\n")
         body = (f"```diff\n{kept}```" if kept
-                else "No changes in tier 1 or tier 2 paths.")
+                else f"No changes in {tiers} paths.")
         if others:
             body += ("\nAlso changed, out of scope: "
                      + ", ".join(sorted(others)[:30])
@@ -539,16 +759,24 @@ def shown_labels(labels: dict) -> dict:
 
 def build_request(finding: dict, revision: dict, labels: dict,
                   repo: Path = DEFAULT_REPO) -> str:
+    """The request: finding, versions, labels, configuration difference
+    (if given), local changes, code map, and the scope with its commits
+    (configuration mode: the scope with tier 3 and no commit list)."""
+    configuration = configuration_mode(revision)
+    shown = {key: value for key, value in finding.items()
+             if key != CONFIGURATION_KEY}
     sections = [
-        "## Finding\n```json\n" + json.dumps(finding, indent=2) + "\n```",
+        "## Finding\n```json\n" + json.dumps(shown, indent=2) + "\n```",
         "## Versions to compare\n```json\n" + json.dumps(revision, indent=2)
         + "\n```",
         "## Known configuration of the inputs (from labels.csv; empty fields "
         "are unknown)\n```json\n" + json.dumps(shown_labels(labels), indent=2)
         + "\n```",
-        local_diff_section(labels),
+        configuration_section(finding),
+        local_diff_section(labels, configuration),
         "## Code map\n" + CODE_MAP.read_text(),
-        traced_commits_section(repo, revision),
+        (configuration_scope_section(repo, revision) if configuration
+         else traced_commits_section(repo, revision)),
     ]
     return "\n\n".join(section for section in sections if section)
 
@@ -569,10 +797,16 @@ def prepare_repo(source: Path, revision: dict, later: bool = True,
 def claude_command(claude: str, model: str, effort: str,
                    session_id: str | None = None,
                    resume: bool = False,
-                   output_format: str = "text") -> list[str]:
-    """One-shot when session_id is None; otherwise a dialogue turn."""
-    prompt = EXPERT_PROMPT + (DIALOGUE_PROTOCOL if session_id else "")
-    return [claude, "-p", "--output-format", output_format, "--model", model,
+                   output_format: str = "text",
+                   configuration: bool = False) -> list[str]:
+    """One-shot when session_id is None; otherwise a dialogue turn.
+    configuration: same build on both sides (CONFIG_PROMPT)."""
+    prompt = ((CONFIG_PROMPT if configuration else EXPERT_PROMPT)
+              + (DIALOGUE_PROTOCOL if session_id else ""))
+    # stream-json (live progress, agent_stream.py) needs --verbose with -p.
+    verbose = ["--verbose"] if output_format == "stream-json" else []
+    return [claude, "-p", "--output-format", output_format, *verbose,
+            "--model", model,
             "--effort", effort,
             "--tools", "Read,Grep,Glob,Bash",
             "--allowedTools", *ALLOWED_TOOLS,
@@ -608,27 +842,34 @@ def ask_expert(finding: dict, revision: dict, labels: dict,
     if not (repo / ".git").exists():
         sys.exit(f"ERROR: {repo} is not a git checkout.")
     request = build_request(finding, revision, labels, repo)
+    configuration = configuration_mode(revision)
     if dry_run:
-        return describe_dry_run(EXPERT_PROMPT, request, repo,
-                                claude_command("claude", model, effort))
-    if usage_out is None:
-        return run_claude(claude_command(find_claude(), model, effort),
-                          request, repo, "coresoftware expert")
-    text, usage = run_claude_json(
-        claude_command(find_claude(), model, effort, output_format="json"),
-        request, repo, "coresoftware expert")
-    usage_out.write_text(json.dumps(usage | {"effort": effort}, indent=2)
-                         + "\n")
+        return describe_dry_run(
+            expert_prompt(revision), request, repo,
+            claude_command("claude", model, effort,
+                           configuration=configuration))
+    text, usage = run_claude_stream(
+        claude_command(find_claude(), model, effort,
+                       output_format="stream-json",
+                       configuration=configuration),
+        request, repo, "coresoftware expert", env=agent_environment(repo),
+        header=f"coresoftware expert (effort {effort})")
+    if usage_out is not None:
+        usage_out.write_text(json.dumps(usage | {"effort": effort}, indent=2)
+                             + "\n")
     return text
 
 
 def expert_turn(text: str, session_id: str, resume: bool,
                 repo: Path = DEFAULT_REPO, model: str = DEFAULT_MODEL,
-                effort: str = "high") -> str:
+                effort: str = "high", configuration: bool = False) -> str:
     """One dialogue turn of the coresoftware expert in its own session."""
-    return run_claude(
-        claude_command(find_claude(), model, effort, session_id, resume),
-        text, repo, "coresoftware expert")
+    reply, _ = run_claude_stream(
+        claude_command(find_claude(), model, effort, session_id, resume,
+                       output_format="stream-json",
+                       configuration=configuration),
+        text, repo, "coresoftware expert", env=agent_environment(repo))
+    return reply
 
 
 def main() -> None:
@@ -658,6 +899,10 @@ def main() -> None:
                         "STDIAG_CLONES_DIR or runs/_clones)")
     parser.add_argument("--no-later", action="store_true",
                         help="do not show the checkout's later commits")
+    parser.add_argument("--config-diff", type=Path,
+                        help="text file describing how the two inputs' "
+                        "configuration differs; required when --from and "
+                        "--to are the same revision (configuration mode)")
     args = parser.parse_args()
 
     if not (args.from_rev and args.to_rev) and not args.since:
@@ -666,6 +911,9 @@ def main() -> None:
                 if args.from_rev and args.to_rev else
                 {"since": args.since, "until": args.until or "now"})
     finding = json.loads(args.finding.read_text())
+    error = set_configuration(revision, finding, args.config_diff)
+    if error:
+        sys.exit(f"ERROR: {error}")
     labels = json.loads(args.labels.read_text()) if args.labels else {}
     repo = prepare_repo(args.repo.resolve(), revision, not args.no_later,
                         args.clones_dir)

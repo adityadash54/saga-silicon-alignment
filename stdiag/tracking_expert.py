@@ -41,9 +41,10 @@ from pathlib import Path
 
 from stdiag import fetch_tracking_docs
 from stdiag.coresoftware_expert import (
-    ALLOWED_TOOLS, DEFAULT_MODEL, DEFAULT_REPO, DIALOGUE_PROTOCOL,
-    DISALLOWED_TOOLS, describe_dry_run, find_claude, run_claude,
-    run_claude_json, session_arguments)
+    ALLOWED_TOOLS, CONFIGURATION_KEY, DEFAULT_MODEL, DEFAULT_REPO,
+    DIALOGUE_PROTOCOL, DISALLOWED_TOOLS, configuration_section,
+    agent_environment, describe_dry_run, find_claude, session_arguments)
+from stdiag.agent_stream import run_claude_stream
 from stdiag.json_block import final_json_block
 from stdiag.literature import (LiteratureError, format_hits, search_command,
                                search_literature)
@@ -236,15 +237,25 @@ def literature_section(request: dict, expert_answer: str) -> str:
 
 
 def build_request(finding: dict, expert_answer: str) -> str:
+    """The request; a configuration difference (same build on both sides,
+    review.py ask --config-diff) gets its own section."""
     sources = DOCS_DIR / "SOURCES.json"
-    return "\n\n".join([
-        "## Finding\n```json\n" + json.dumps(finding, indent=2) + "\n```",
+    shown = {key: value for key, value in finding.items()
+             if key != CONFIGURATION_KEY}
+    configuration = configuration_section(finding)
+    return "\n\n".join(part for part in [
+        "## Finding\n```json\n" + json.dumps(shown, indent=2) + "\n```",
+        configuration and (
+            configuration + "\n\nBoth inputs were built from the same "
+            "coresoftware commit: the colleague's hypotheses name modules "
+            "or settings instead of commits; check the cited files and "
+            "lines at the checked-out commit."),
         "## Coresoftware expert answer to check\n" + expert_answer,
         "## Docs map\n" + DOCS_MAP.read_text(),
         f"## Snapshot location\n{DOCS_DIR}\n\n```json\n"
         + (sources.read_text() if sources.exists() else "{}") + "\n```",
         literature_section(finding, expert_answer),
-    ])
+    ] if part)
 
 
 def claude_command(claude: str, model: str, effort: str,
@@ -259,7 +270,10 @@ def claude_command(claude: str, model: str, effort: str,
                       if LITERATURE_DIR.is_dir() else [])
     # Web tools are neither offered (--tools) nor allowed; listing them as
     # disallowed as well keeps them off if --tools ever changes.
-    return [claude, "-p", "--output-format", output_format, "--model", model,
+    # stream-json (live progress, agent_stream.py) needs --verbose with -p.
+    verbose = ["--verbose"] if output_format == "stream-json" else []
+    return [claude, "-p", "--output-format", output_format, *verbose,
+            "--model", model,
             "--effort", effort,
             "--tools", "Read,Grep,Glob,Bash",
             "--allowedTools", *ALLOWED_TOOLS, literature_rule,
@@ -299,14 +313,14 @@ def check_answer(finding: dict, expert_answer: str,
     if dry_run:
         return describe_dry_run(tracking_prompt() + VERDICT_PROTOCOL, request,
                                 repo, claude_command("claude", model, effort))
-    if usage_out is None:
-        return run_claude(claude_command(find_claude(), model, effort),
-                          request, repo, "tracking expert")
-    text, usage = run_claude_json(
-        claude_command(find_claude(), model, effort, output_format="json"),
-        request, repo, "tracking expert")
-    usage_out.write_text(json.dumps(usage | {"effort": effort}, indent=2)
-                         + "\n")
+    text, usage = run_claude_stream(
+        claude_command(find_claude(), model, effort,
+                       output_format="stream-json"),
+        request, repo, "tracking expert", env=agent_environment(repo),
+        header=f"tracking expert (effort {effort})")
+    if usage_out is not None:
+        usage_out.write_text(json.dumps(usage | {"effort": effort}, indent=2)
+                             + "\n")
     return text
 
 
@@ -315,9 +329,11 @@ def tracking_turn(text: str, session_id: str, resume: bool,
                   effort: str = "high") -> str:
     """One dialogue turn of the tracking expert in its own session."""
     require_inputs(repo)
-    return run_claude(
-        claude_command(find_claude(), model, effort, session_id, resume),
-        text, repo, "tracking expert")
+    reply, _ = run_claude_stream(
+        claude_command(find_claude(), model, effort, session_id, resume,
+                       output_format="stream-json"),
+        text, repo, "tracking expert", env=agent_environment(repo))
+    return reply
 
 
 def main() -> None:

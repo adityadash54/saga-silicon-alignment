@@ -40,7 +40,6 @@ import inspect
 import json
 import re
 import shutil
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -48,6 +47,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from stdiag import agent_stream
+from stdiag.agent_stream import progress, stream_claude
 from stdiag.compare_runs import stave_row_mask
 from stdiag.export_report import try_export
 from stdiag.json_block import final_json_block
@@ -544,30 +545,22 @@ def run_triage_claude_code(summary: dict, model: str,
     if claude is None:
         sys.exit("ERROR: the Claude Code CLI 'claude' was not found on PATH.")
 
-    command = [claude, "-p", "--output-format", "json", "--model", model,
+    # stream-json (with --verbose) lets agent_stream print progress while
+    # the triage runs; its final event has the fields of --output-format json.
+    command = [claude, "-p", "--output-format", "stream-json", "--verbose",
+               "--model", model,
                "--tools", "", "--strict-mcp-config", "--no-session-persistence",
                "--system-prompt", SYSTEM_PROMPT + OFFLINE_NOTE]
     if effort is not None:
         command += ["--effort", effort]
     # An empty working directory keeps project files (and any synthetic
     # truth) out of the CLI's context.
+    progress(f"triage ({model}, effort {effort or 'default'})")
     with tempfile.TemporaryDirectory() as empty_directory:
-        try:
-            result = subprocess.run(
-                command, input=build_offline_context(summary), text=True,
-                capture_output=True, timeout=1800, cwd=empty_directory)
-        except subprocess.TimeoutExpired:
-            sys.exit("ERROR: the Claude Code CLI did not finish in 30 minutes.")
-
-    try:
-        reply = json.loads(result.stdout)
-    except json.JSONDecodeError:
-        reply = {"result": result.stdout}
+        reply = stream_claude(command, build_offline_context(summary),
+                              Path(empty_directory), "triage", timeout=1800)
     text = str(reply.get("result", "")).strip()
-    if result.returncode != 0 or reply.get("is_error") or not text:
-        sys.exit(f"ERROR: the Claude Code CLI failed (exit {result.returncode})"
-                 f": {result.stderr.strip() or 'no output'}")
-    usage = {"models": sorted(reply.get("modelUsage", {})),
+    usage = {"models": sorted(reply.get("modelUsage") or {}),
              "effort": effort,
              "usage": reply.get("usage", {}),
              "total_cost_usd": reply.get("total_cost_usd"),
@@ -935,7 +928,12 @@ def main() -> None:
     parser.add_argument("--export", action="append", choices=["txt", "pdf"],
                         help="also write the report as .txt or .pdf next to "
                              "the .md (repeatable; needs the [report] extra)")
+    parser.add_argument("--quiet", action="store_true",
+                        help="do not print progress to stderr while the "
+                             "claude-code backend runs")
     args = parser.parse_args()
+    if args.quiet:
+        agent_stream.PROGRESS = False
 
     ComparisonData.flags = with_entries_columns(pd.read_csv(
         args.flags, dtype={"detector": str, "coord": str, "reason": str}))
