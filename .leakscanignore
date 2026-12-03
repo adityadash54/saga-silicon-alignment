@@ -9,3 +9,9 @@ fp:0b0ac9bd51ade064
 fp:86d10bdcab8c37e5
 fp:20c09ed69eb2c653
 fp:2395b568be404943
+
+# Upstream sPHENIX macros path detectors/sPHENIX/Fun4All_G4_sPHENIX.C
+# (public repository layout, not a secret), accepted 2026-12-02:
+# stdiag/macros.py (DEFAULT_UPSTREAM) and tests/test_macros.py.
+fp:dca4e8a3d6cc108e
+fp:cfaf24c86da28e03

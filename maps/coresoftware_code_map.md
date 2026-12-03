@@ -49,3 +49,22 @@ offline/packages/TrackerMillepedeAlignment/ or the files it depends on."
 Most residual changes between productions come from alignment constants,
 conditions-database tags or macro settings rather than code; list those as
 non-code causes to check.
+
+## Fun4All macros (tier M, when labels.csv gives them)
+
+Which coresoftware modules run, and with which settings, is decided by the
+Fun4All macros (sPHENIX macros repository, `common/` at the label's macros
+commit, plus the steering macro and the user's alignment macros). Paths
+below are relative to the macros repository; functions are in
+`common/Trkr_Reco.C` unless noted.
+
+| Macro function or flag | coresoftware modules it registers (tier) |
+|---|---|
+| `Tracking_Reco()` | picks the seeding chain from `G4TRACKING::use_alignment` and `TRACKING::polyseed` (`common/GlobalVariables.C`; a steering macro that does not set a flag gets its default), then the fit |
+| `Tracking_Reco_SiliconSeed_run2pp()` | `PHActsSiliconSeeding` (two iterations), `PHSiliconSeedMerger` (tier 3) |
+| `Tracking_Reco_CASeed()` | `PHCASeeding`, `PHSimpleKFProp`, `PrelimDistortionCorrection` (streaming mode), `PHSiliconTpcTrackMatching`, `PHMicromegasTpcTrackMatching` (tier 3) |
+| `Tracking_Reco_PolySeed()` | `TrackSeedTrackMapConverter`, silicon `PHSimpleVertexFinder`, `PHGarfield`, `tpctrackreco/` (`Tpc_ModuleTrackReco` … `TpcPolyClusterTrkrClusterConverter`), `PHSiliconTpcTrackMatching` (tier 3) |
+| `TPC_Clustering()` (`common/Trkr_Clustering.C`) | `TpcClusterizer` (tier 3); `Mvtx_Clustering()`, `Intt_Clustering()`: MVTX/INTT clusterizers (tier 2) |
+| `Tracking_Reco_TrackFit()` | `PHActsTrkFitter` and the alignment states (tier 2) |
+| `TrackingInit()` (`common/Trkr_RecoInit.C`) | `MakeActsGeometry`, alignment transforms (tier 2) |
+| alignment macros (user) | `PHActsTrkFitter`, `PHTrackCleaner`, `PHTrackPruner`, Si-only refit, `PHSimpleVertexFinder`, `PHActsVertexPropagator`, `MakeMilleFiles` and their settings |

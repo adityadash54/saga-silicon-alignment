@@ -155,7 +155,7 @@ may run one allowlisted, read-only search command.
 ```
 macros/      ROOT: plot_fits_overlaid_stavechip.C (fits -> CSV tables, and plots)
 stdiag/      Python package: compare_runs, run_stability, triage_agent,
-             review, coresoftware_expert, tracking_expert,
+             review, coresoftware_expert, tracking_expert, macros,
              expert_dialogue, fetch_tracking_docs, literature, paths
 maps/        coresoftware_code_map.md, tracking_docs_map.md, labels.example.csv
 synthetic/   synthetic data with injected changes: ROOT ntuples
@@ -233,6 +233,7 @@ can be set with environment variables:
 | Variable | Default | Used by |
 |---|---|---|
 | `STDIAG_CORESOFTWARE` | `../coresoftware` next to this repository | coresoftware and tracking experts |
+| `STDIAG_MACROS` | `sPHENIX_macros/` in this repository (git-ignored) | `review.py ask` when `labels.csv` gives a `macros_commit`: clone of https://github.com/sPHENIX-Collaboration/macros (full history) |
 | `STDIAG_TRACKING_DOCS` | `tracking_docs/` in this repository (git-ignored) | tracking expert |
 | `STDIAG_MILLEPEDE_REPO` | `docs/Millepede/millepede-ii` (git-ignored) | `fetch_tracking_docs`, which builds the Millepede-II part of the snapshot from this clone |
 | `STDIAG_RUNS_DIR` | `runs/` in this repository (git-ignored) | `compare_runs`, which creates `<a>_vs_<b>/` folders there |
@@ -497,9 +498,12 @@ resume a paused dialogue.
 inputs were built from the same coresoftware commit and differ only in
 their configuration, for example a macro flag that selects another seeding
 chain, no commit can explain the difference. Give the same commit twice
-(or the same `coresoftware_commit` in both `labels.csv` rows) and describe
-how the configurations differ in a text file with `--config-diff`; without
-that file `ask` stops with "... pass --config-diff FILE ...". In this mode:
+(or the same `coresoftware_commit` in both `labels.csv` rows) and give the
+configuration difference: preferably the Fun4All macros of each input
+(below), from which the experts find it themselves, or a text file with
+`--config-diff`. With neither, `ask` stops with "... give the Fun4All
+macros of each input in labels.csv ... or pass --config-diff FILE ...".
+In this mode:
 
 - the coresoftware expert gets a different system prompt: it lists the
   modules and settings that differ, reads their code at that commit, and
@@ -532,6 +536,65 @@ python -m stdiag.review ask $RUN/findings_*.json F1 --from <commit> --to <commit
 ```
 
 Keep the file in `inputs/` (not committed).
+
+**Specifying the Fun4All macros (optional, recommended).** Residual files
+come from Fun4All macros: a steering macro, the `common/` macros of the
+sPHENIX macros repository at some commit, and the macros of the alignment
+chain. Give them per label in `labels.csv` (columns below; files are paths
+relative to `labels.csv`) and both experts read them, with the macro
+differences ranked as candidate causes next to the coresoftware commits:
+
+| Column | Meaning |
+|---|---|
+| `macros_commit` | sPHENIX macros commit whose `common/` the run used (both labels, or neither) |
+| `steering_macro` | The steering macro actually run: a local file, or a path in the macros repository read at `macros_commit` |
+| `steering_upstream` | The upstream file a local steering macro was copied from (default `detectors/sPHENIX/Fun4All_G4_sPHENIX.C`; e.g. a `TrackingProduction/` macro for data) |
+| `macros_local_diff` | `git diff` of uncommitted edits in the macros checkout the run used |
+| `alignment_macros` | `;`-separated local files of the chain that produced the residuals (fit, pruner, refit, `MakeMilleFiles`), including the files they `#include` |
+
+A made-up example (two runs that differ in one steering-macro flag):
+
+```
+label,coresoftware_commit,macros_commit,steering_macro,alignment_macros
+RunA,1a2b3c4d5e6f,9f8e7d6c5b4a,macros/Fun4All_G4_A.C,macros/Fun4All_Align.C;macros/MyHelper.h
+RunB,1a2b3c4d5e6f,9f8e7d6c5b4a,macros/Fun4All_G4_B.C,macros/Fun4All_Align.C;macros/MyHelper.h
+```
+
+```bash
+export STDIAG_MACROS=$PWD/sPHENIX_macros   # your clone of sPHENIX-Collaboration/macros (full history)
+python -m stdiag.review ask $RUN/findings_*.json F1 --dry-run
+```
+
+The request then has a "Fun4All macros of the inputs" section with:
+
+- the diff between the two steering macros;
+- each local steering macro against its upstream file at its macros
+  commit (your customisations, and upstream changes your copy lacks);
+- the macro commits in one build but not the other, in the macro scope
+  (tier M: the steering macro, `common/GlobalVariables.C`, `Trkr_*.C`,
+  `G4_Trkr*.C`, `G4_Magnet.C`, `G4_Input.C`, `TrackingProduction/`, ...;
+  `MACRO_SCOPE` in `stdiag/macros.py`), with their diffs;
+- each label's `macros_local_diff`;
+- the alignment macros: named for reading when identical for both labels,
+  otherwise their diff;
+- `#include "..."` files of your macros that were not provided, marked as
+  unknown (add them to `alignment_macros`);
+- if `steering_macro` is given for one label only: a warning when `ask`
+  starts, and a note telling the experts that the other steering macro is
+  unknown (not identical), so they ask you for it rather than assume.
+  Unknown does not count as a difference (it does not switch on
+  configuration mode by itself).
+
+Both experts may read, read-only, a range clone of the macros repository
+(at the comparison's macros commit, refs `reference` and `comparison`,
+`git -C <clone>` limited to read-only commands) and the folders of your
+local macros. A difference in the macros alone (same coresoftware commit)
+switches on configuration mode, with no `--config-diff` needed.
+`--macros-from`/`--macros-to` override the `macros_commit` columns and
+`--macros-repo` (or `STDIAG_MACROS`, default `sPHENIX_macros/` in this
+repository) sets the checkout. Keep your own macros local: `.gitignore`
+covers `sPHENIX_macros/` and `macros/Fun4All_*.C`; the request (sent to
+Anthropic) holds their text and paths.
 
 **Preset each table's build in `labels.csv` (optional).** Instead of
 passing the versions each time, you can record each table's build once in
@@ -589,7 +652,9 @@ Options for `review ask`:
 | `--clones-dir PATH` | `STDIAG_CLONES_DIR` or `runs/_clones` | Where range clones are cached |
 | `--no-later` | off | Leave out the checkout's commits made after both versions |
 | `--no-dialogue` | off | Single coresoftware expert answer, no tracking expert |
-| `--config-diff FILE` | none | Text describing how the two inputs' configuration differs. Required when both versions are the same commit (configuration mode, above); with two builds it is sent as extra known configuration |
+| `--macros-from REV --macros-to REV` | from `labels.csv` | Reference and comparison sPHENIX macros commits; override the `macros_commit` columns (both must be given) |
+| `--macros-repo PATH` | `STDIAG_MACROS` or `sPHENIX_macros/` | sPHENIX macros checkout |
+| `--config-diff FILE` | none | Text describing how the two inputs' configuration differs. With the same coresoftware commit it, or Fun4All macros that differ, is required (configuration mode, above); with two builds it is sent as extra known configuration |
 | `--dry-run` | off | Print what would be sent; send nothing |
 | `--reviewer NAME` | your login name | Name in the review log; goes **before** `ask` |
 
@@ -823,8 +888,8 @@ outside an explicit list refused (`--permission-mode dontAsk`).
 | Agent | Works in | Tools | Reads | Produces |
 |---|---|---|---|---|
 | Triage<br/>*read-only classification agent*: one pass with no tools via the Claude Code CLI; read-only lookup tools over several turns with `--backend api` | empty temporary folder | none | the comparison data it is given (flagged rows, stave overviews of flagged layers, not-comparable and notable-unflagged entries) | grouped findings with priorities |
-| Coresoftware expert<br/>*tool-using code-investigation agent (ReAct loop, read-only git)* | range clone of `coresoftware/` (two versions; the checkout itself for `--since`) | Read, Grep, Glob, read-only git (`log`, `show`, `diff`, `blame`, `status`, ...; no `git grep`, whose `-O` runs a program; `--output` and branch changes blocked) | code of the comparison version and the commits in one build but not the other, in tier 1 (`TrackerMillepedeAlignment/`) and tier 2 (what `MakeMilleFiles.cc` depends on), listed per tier and side in the request; later commits as evidence; local diffs and `labels.csv`, code map. Configuration mode (one build): the configuration difference and tier 3 (seeding chain), no commit list | ranked hypotheses: tier, commit, side, file:line, mechanism, test, confidence; later fixes or reverts; or "the reason could not be found from the changes in `TrackerMillepedeAlignment/` or the files it depends on". Configuration mode: module or setting instead of commit |
-| Tracking expert<br/>*agentic-RAG verifier (critic) agent* | `coresoftware/` + `tracking_docs/` + `docs/TrackingLiterature/` | as above + `stdiag-literature search`; no network access (no web fetch or search) | ACTS 45.0.0 docs, headers and sources (local snapshot), Millepede-II manual, sPHENIX code, alignment literature (best passages for the finding in its request; more by searching) | per-hypothesis verdict (consistent / partly / inconsistent / cannot verify) with documentation, code and literature citations |
+| Coresoftware expert<br/>*tool-using code-investigation agent (ReAct loop, read-only git)* | range clone of `coresoftware/` (two versions; the checkout itself for `--since`) | Read, Grep, Glob, read-only git (`log`, `show`, `diff`, `blame`, `status`, ...; no `git grep`, whose `-O` runs a program; `--output` and branch changes blocked) | code of the comparison version and the commits in one build but not the other, in tier 1 (`TrackerMillepedeAlignment/`) and tier 2 (what `MakeMilleFiles.cc` depends on), listed per tier and side in the request; later commits as evidence; local diffs and `labels.csv`, code map. Configuration mode (one build): the configuration difference and tier 3 (seeding chain), no commit list. With Fun4All macros: read-only macros clone and local macro folders, macro commits (tier M), steering-macro and alignment-macro diffs | ranked hypotheses: tier, commit, side, file:line, mechanism, test, confidence; later fixes or reverts; or "the reason could not be found from the changes in `TrackerMillepedeAlignment/` or the files it depends on". Configuration mode: module or setting instead of commit. With macros: a `repo` column (coresoftware, macros, steering macro, alignment macros, setting) |
+| Tracking expert<br/>*agentic-RAG verifier (critic) agent* | `coresoftware/` + `tracking_docs/` + `docs/TrackingLiterature/` (+ the macros clone and local macro folders, when given) | as above + `stdiag-literature search`; no network access (no web fetch or search) | ACTS 45.0.0 docs, headers and sources (local snapshot), Millepede-II manual, sPHENIX code, alignment literature (best passages for the finding in its request; more by searching) | per-hypothesis verdict (consistent / partly / inconsistent / cannot verify) with documentation, code and literature citations |
 
 Agent types: a *ReAct* agent alternates reasoning with tool calls and
 chooses its next call from what the previous one returned; an *agentic-RAG*

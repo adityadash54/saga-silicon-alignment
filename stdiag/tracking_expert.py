@@ -42,8 +42,9 @@ from pathlib import Path
 from stdiag import fetch_tracking_docs
 from stdiag.coresoftware_expert import (
     ALLOWED_TOOLS, CONFIGURATION_KEY, DEFAULT_MODEL, DEFAULT_REPO,
-    DIALOGUE_PROTOCOL, DISALLOWED_TOOLS, configuration_section,
-    agent_environment, describe_dry_run, find_claude, session_arguments)
+    DIALOGUE_PROTOCOL, DISALLOWED_TOOLS, MACROS_KEY, configuration_section,
+    agent_environment, describe_dry_run, find_claude, macros_access,
+    macros_section, session_arguments)
 from stdiag.agent_stream import run_claude_stream
 from stdiag.json_block import final_json_block
 from stdiag.literature import (LiteratureError, format_hits, search_command,
@@ -56,6 +57,16 @@ LITERATURE_PASSAGES = 6
 LITERATURE_QUERY_WORDS = 120
 # No network access: the agent reads local files only.
 NO_NETWORK_TOOLS = ["WebFetch", "WebSearch"]
+# Added to the prompt when the request has the Fun4All macros part.
+MACROS_NOTE = """
+Fun4All macros: the request has a "Fun4All macros of the inputs" section. \
+You may also read, read-only, the sPHENIX macros clone and the local macro \
+folders it names (for the clone also `git -C <clone path> log|show|diff|\
+blame ...`, one plain command per Bash call). For a hypothesis that blames \
+a macro, steering-macro or alignment-macro difference, check that the cited \
+macro lines exist and do what is claimed (which module runs, which setting \
+it gets, which default applies when a flag is not set).
+"""
 
 TRACKING_PROMPT = """\
 You are an expert in the ACTS tracking toolkit and in Millepede-II track-based \
@@ -237,19 +248,19 @@ def literature_section(request: dict, expert_answer: str) -> str:
 
 
 def build_request(finding: dict, expert_answer: str) -> str:
-    """The request; a configuration difference (same build on both sides,
-    review.py ask --config-diff) gets its own section."""
+    """The request; a configuration difference (review.py ask
+    --config-diff) and the Fun4All macros part get their own sections."""
     sources = DOCS_DIR / "SOURCES.json"
     shown = {key: value for key, value in finding.items()
-             if key != CONFIGURATION_KEY}
+             if key not in (CONFIGURATION_KEY, MACROS_KEY)}
     configuration = configuration_section(finding)
     return "\n\n".join(part for part in [
         "## Finding\n```json\n" + json.dumps(shown, indent=2) + "\n```",
         configuration and (
-            configuration + "\n\nBoth inputs were built from the same "
-            "coresoftware commit: the colleague's hypotheses name modules "
-            "or settings instead of commits; check the cited files and "
-            "lines at the checked-out commit."),
+            configuration + "\n\nWhere the colleague's hypotheses name "
+            "modules or settings instead of commits, check the cited files "
+            "and lines at the checked-out commit."),
+        macros_section(finding),
         "## Coresoftware expert answer to check\n" + expert_answer,
         "## Docs map\n" + DOCS_MAP.read_text(),
         f"## Snapshot location\n{DOCS_DIR}\n\n```json\n"
@@ -261,11 +272,15 @@ def build_request(finding: dict, expert_answer: str) -> str:
 def claude_command(claude: str, model: str, effort: str,
                    session_id: str | None = None,
                    resume: bool = False,
-                   output_format: str = "text") -> list[str]:
-    """One-shot when session_id is None; otherwise a dialogue turn."""
+                   output_format: str = "text",
+                   macros: dict | None = None) -> list[str]:
+    """One-shot when session_id is None; otherwise a dialogue turn.
+    macros: the prepared Fun4All macros part (read access to the macros
+    clone and local macro folders)."""
     literature_rule = f"Bash({search_command()} search *)"
-    prompt = tracking_prompt() + (DIALOGUE_PROTOCOL if session_id
-                                  else VERDICT_PROTOCOL)
+    prompt = (tracking_prompt() + (MACROS_NOTE if macros else "")
+              + (DIALOGUE_PROTOCOL if session_id else VERDICT_PROTOCOL))
+    add_dirs, allow, deny = macros_access(macros)
     literature_dir = (["--add-dir", str(LITERATURE_DIR)]
                       if LITERATURE_DIR.is_dir() else [])
     # Web tools are neither offered (--tools) nor allowed; listing them as
@@ -276,10 +291,10 @@ def claude_command(claude: str, model: str, effort: str,
             "--model", model,
             "--effort", effort,
             "--tools", "Read,Grep,Glob,Bash",
-            "--allowedTools", *ALLOWED_TOOLS, literature_rule,
-            "--disallowedTools", *DISALLOWED_TOOLS, *NO_NETWORK_TOOLS,
+            "--allowedTools", *ALLOWED_TOOLS, literature_rule, *allow,
+            "--disallowedTools", *DISALLOWED_TOOLS, *NO_NETWORK_TOOLS, *deny,
             "--permission-mode", "dontAsk",
-            "--add-dir", str(DOCS_DIR), *literature_dir,
+            "--add-dir", str(DOCS_DIR), *literature_dir, *add_dirs,
             "--strict-mcp-config", *session_arguments(session_id, resume),
             "--append-system-prompt", prompt]
 
@@ -310,12 +325,15 @@ def check_answer(finding: dict, expert_answer: str,
     """
     require_inputs(repo)
     request = build_request(finding, expert_answer)
+    macros = finding.get(MACROS_KEY)
     if dry_run:
-        return describe_dry_run(tracking_prompt() + VERDICT_PROTOCOL, request,
-                                repo, claude_command("claude", model, effort))
+        return describe_dry_run(
+            tracking_prompt() + (MACROS_NOTE if macros else "")
+            + VERDICT_PROTOCOL, request, repo,
+            claude_command("claude", model, effort, macros=macros))
     text, usage = run_claude_stream(
         claude_command(find_claude(), model, effort,
-                       output_format="stream-json"),
+                       output_format="stream-json", macros=macros),
         request, repo, "tracking expert", env=agent_environment(repo),
         header=f"tracking expert (effort {effort})")
     if usage_out is not None:
@@ -326,12 +344,12 @@ def check_answer(finding: dict, expert_answer: str,
 
 def tracking_turn(text: str, session_id: str, resume: bool,
                   repo: Path = DEFAULT_REPO, model: str = DEFAULT_MODEL,
-                  effort: str = "high") -> str:
+                  effort: str = "high", macros: dict | None = None) -> str:
     """One dialogue turn of the tracking expert in its own session."""
     require_inputs(repo)
     reply, _ = run_claude_stream(
         claude_command(find_claude(), model, effort, session_id, resume,
-                       output_format="stream-json"),
+                       output_format="stream-json", macros=macros),
         text, repo, "tracking expert", env=agent_environment(repo))
     return reply
 

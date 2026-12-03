@@ -15,7 +15,8 @@ Commands:
   python -m stdiag.review ask    findings_Iter0_vs_Iter1.json F3
                           [--from REV --to REV] [--labels labels.csv]
                           [--no-later] [--no-dialogue] [--dry-run]
-                          [--config-diff FILE]   (required for one build)
+                          [--macros-from REV --macros-to REV] [--macros-repo DIR]
+                          [--config-diff FILE]
                           [--since 2026-06-01]   (fallback, no versions)
   python -m stdiag.review continue findings_Iter0_vs_Iter1.json F3 [--note "..."]
   python -m stdiag.review check  findings_Iter0_vs_Iter1.json F3 [--answer FILE] [--dry-run]
@@ -38,11 +39,16 @@ STDIAG_CLONES_DIR): checked out at the comparison version, holding only the
 commits in one build but not the other, plus (unless --no-later) the
 checkout's later commits as evidence of fixes. A label's local_diff in
 labels.csv (a `git diff` of local edits the build had) is sent to the
-coresoftware expert. If both versions are the same commit (one build, two
+coresoftware expert. The Fun4All macros of each input (labels.csv
+macros_commit, steering_macro, steering_upstream, macros_local_diff,
+alignment_macros; stdiag/macros.py) are given to both experts as candidate
+causes, with read access to a range clone of the sPHENIX macros
+repository. If both versions are the same commit (one build, two
 configurations, e.g. a macro flag), `ask` runs in configuration mode and
-needs --config-diff, a file describing how the configurations differ: the
-experts then explain the finding from the modules and settings it selects
-(coresoftware_expert.CONFIG_PROMPT) instead of from commits. `check` reviews the latest answer or dialogue
+needs a configuration difference: Fun4All macros that differ, or
+--config-diff FILE; the experts then explain the finding from the modules
+and settings it selects (coresoftware_expert.CONFIG_PROMPT) instead of from
+commits. `check` reviews the latest answer or dialogue
 transcript for the finding unless --answer is given, in the clone that
 answer was written in. Only `ask`, `continue` and `check` contact
 Anthropic, and only without --dry-run.
@@ -61,13 +67,14 @@ from pathlib import Path
 
 import pandas as pd
 
-from stdiag import agent_stream, expert_dialogue
+from stdiag import agent_stream, expert_dialogue, paths
 from stdiag.agent_stream import progress
 from stdiag.paths import relative_to_repo
 from stdiag.coresoftware_expert import (CONFIGURATION_KEY, DEFAULT_MODEL,
                                         DEFAULT_REPO, LOCAL_DIFF_KEY,
-                                        ask_expert, prepare_repo,
+                                        MACROS_KEY, ask_expert, prepare_repo,
                                         set_configuration)
+from stdiag.macros import MacrosError, prepare_macros, recorded_macros_ok
 from stdiag.export_report import try_export
 from stdiag.range_clone import git_environment
 from stdiag.tracking_expert import check_answer
@@ -304,8 +311,20 @@ def command_ask(args) -> None:
         "finding": finding,
         "flags_table_rows": flagged_rows(args.findings, findings, finding),
     }
-    # Same build on both sides: configuration mode, which needs the
-    # description of how the two configurations differ (--config-diff).
+    # The Fun4All macros of each input (labels.csv macros columns or
+    # --macros-from/--macros-to): candidates next to the coresoftware commits.
+    try:
+        macros = prepare_macros(
+            labels, args.labels.resolve().parent, reference, comparison,
+            args.macros_repo, args.clones_dir or paths.CLONES_DIR,
+            args.macros_from, args.macros_to)
+    except MacrosError as error:
+        sys.exit(f"ERROR: {error}")
+    if macros:
+        request[MACROS_KEY] = macros
+    # Same build on both sides: configuration mode, which needs a
+    # configuration difference (Fun4All macros that differ, or
+    # --config-diff).
     error = set_configuration(revision, request, args.config_diff)
     if error:
         sys.exit(f"ERROR: {error}")
@@ -349,6 +368,8 @@ def command_ask(args) -> None:
              "repo": str(repo), "answer_file": answer_path.name}
     if args.config_diff:
         event["config_diff"] = str(args.config_diff.resolve())
+    if macros:
+        event["macros"] = macros
     append_event(args.findings, findings, event)
     print(f"Wrote {answer_path}")
     export_outputs(args, answer_path)
@@ -419,10 +440,23 @@ def recorded_configuration(findings_path: Path, event: dict) -> str:
     return ""
 
 
+def recorded_macros(findings_path: Path, event: dict) -> dict | None:
+    """The Fun4All macros part an ask or dialogue event was given, if its
+    macros clone still exists."""
+    macros = event.get("macros")
+    if macros is None and event.get("state_file"):
+        state_path = findings_path.with_name(event["state_file"])
+        if state_path.exists():
+            state = json.loads(state_path.read_text())
+            macros = state.get("initial", {}).get("request", {}).get(
+                MACROS_KEY)
+    return macros if recorded_macros_ok(macros) else None
+
+
 def command_check(args) -> None:
     findings = load_findings(args.findings)
     finding = find(findings, args.finding_id)
-    configuration = ""
+    configuration, macros = "", None
     if args.answer:
         answer_path = args.answer
     else:
@@ -438,6 +472,7 @@ def command_check(args) -> None:
             latest.get("answer_file") or latest["transcript_file"])
         recorded = recorded_repo(args.findings, latest)
         configuration = recorded_configuration(args.findings, latest)
+        macros = recorded_macros(args.findings, latest)
     if not answer_path.exists():
         sys.exit(f"ERROR: answer file {answer_path} not found.")
     # The checkout the answer was written in (the range clone), unless
@@ -452,6 +487,8 @@ def command_check(args) -> None:
     }
     if configuration:
         request[CONFIGURATION_KEY] = configuration
+    if macros:
+        request[MACROS_KEY] = macros
     review = check_answer(request, answer_path.read_text(), repo,
                           args.model, args.effort, args.dry_run)
     if args.dry_run:
@@ -534,6 +571,14 @@ def main() -> None:
     ask_parser.add_argument("--no-dialogue", action="store_true",
                             help="single coresoftware expert answer, no "
                                  "dialogue with the tracking expert")
+    ask_parser.add_argument("--macros-from", dest="macros_from",
+                            help="reference sPHENIX macros commit (overrides "
+                                 "labels.csv macros_commit)")
+    ask_parser.add_argument("--macros-to", dest="macros_to",
+                            help="comparison sPHENIX macros commit")
+    ask_parser.add_argument("--macros-repo", type=Path, default=paths.MACROS,
+                            help="sPHENIX macros checkout (default "
+                                 "STDIAG_MACROS or sPHENIX_macros/)")
     ask_parser.add_argument("--config-diff", type=Path,
                             help="text file describing how the two inputs' "
                                  "configuration differs (macro flags and the "

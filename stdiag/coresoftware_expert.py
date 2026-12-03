@@ -158,12 +158,18 @@ CONFIG_SCOPE = {
     ],
 }
 CONFIGURATION_KEY = "configuration_difference"
+# Request key of the prepared Fun4All macros part (stdiag/macros.py):
+# {"section", "clone", "read_dirs", "differs"}.
+MACROS_KEY = "macros"
 MAX_CONFIGURATION_CHARS = 40000
 NOT_FOUND = ("The reason could not be found from the changes in "
              "offline/packages/TrackerMillepedeAlignment/ or the files it "
              "depends on.")
 CONFIG_NOT_FOUND = ("The reason could not be found in the code that the "
                     "configuration difference selects or sets.")
+MACROS_NOT_FOUND = ("The reason could not be found from the coresoftware "
+                    "changes in scope or from the differences in the Fun4All "
+                    "macros.")
 MAX_LISTED_COMMITS = 150
 MAX_LATER_COMMITS = 60
 MAX_LOCAL_DIFF_CHARS = 20000
@@ -327,10 +333,11 @@ You receive one finding from a comparison of MVTX/INTT local residual \
 distributions between a reference input and a comparison input. Both inputs \
 were built from the SAME coresoftware commit (the current directory is \
 checked out at it; its history is cut, so git log shows little or nothing). \
-No commit can explain the difference. The two inputs differ in their \
-configuration, described under "Configuration difference" in the request \
-(for example macro flags that select a different seeding chain). Explain \
-the finding from that difference and the code it selects or sets.
+No coresoftware commit can explain the difference. The two inputs differ in \
+their configuration, described under "Configuration difference" and/or \
+"Fun4All macros of the inputs" in the request (for example macro flags that \
+select a different seeding chain). Explain the finding from that difference \
+and the code it selects or sets.
 
 Scope (strict): the residuals in the ntp tree are written by \
 offline/packages/TrackerMillepedeAlignment/MakeMilleFiles.cc. In scope are \
@@ -389,6 +396,35 @@ listed" when the request has none)
 ### Non-code causes to check
 ### Commands run  (the git commands used, so a human can reproduce them)
 """.replace("{not_found}", CONFIG_NOT_FOUND)
+
+MACROS_PROMPT = """
+Fun4All macros (this request has a "Fun4All macros of the inputs" section): \
+the inputs were produced by Fun4All macros, which decide which coresoftware \
+modules run and with which settings. Besides the coresoftware directory you \
+may read, read-only, the sPHENIX macros clone and the local macro folders \
+named in that section (Read, Grep, Glob; for the clone also `git -C <clone \
+path> log|show|diff|blame|rev-parse|ls-files ...`, one plain command per \
+Bash call). Do not read anything else outside the current directory.
+- For each input, reconstruct the chain that produced the residuals: the \
+steering macro -> the common/ functions it calls (at that input's macros \
+commit) -> the coresoftware modules they register and their settings -> the \
+alignment macros (track fit, pruner, Si-only refit, MakeMilleFiles). Check \
+flags set in the steering macro against their defaults in \
+common/GlobalVariables.C: a flag that a steering macro does not set keeps \
+the default of the macros commit used.
+- Candidate causes are, besides the coresoftware commits in scope: macro \
+commits in one build but not the other (tier M), differences between the \
+steering macros, a steering macro's local customisations, local edits in \
+the macros checkout, and differences in the alignment macros. Rank them \
+together with code causes; a macro cause must be traced to the module or \
+setting it changes and to how that reaches MakeMilleFiles.
+- In the Hypotheses table add a "repo" column: coresoftware, macros \
+(commit), steering macro, alignment macros, or setting. For a macro cause \
+give the macro file:line (and commit, if any) and the coresoftware \
+module file:line it acts on.
+- Use this sentence instead of the not-found sentence above when nothing \
+explains the finding: "{not_found}"
+""".replace("{not_found}", MACROS_NOT_FOUND)
 
 DIALOGUE_PROTOCOL = """
 You are in a dialogue with another expert; a script relays messages between \
@@ -497,19 +533,26 @@ def set_configuration(revision: dict, request: dict,
     """Add the configuration difference to the request and, for the same
     build on both sides, switch the revision to configuration mode.
 
-    Returns an error message, or None. With two different builds a
-    configuration difference is sent as extra known configuration.
+    The difference is a --config-diff file and/or a Fun4All macros part
+    (request[MACROS_KEY], stdiag/macros.py) that shows a difference.
+    Returns an error message, or None. With two different builds both are
+    sent as extra candidates or known configuration.
     """
     if config_path is not None:
         if not config_path.is_file():
             return f"--config-diff file not found: {config_path}"
         request[CONFIGURATION_KEY] = config_path.read_text(errors="replace")
     if same_build(revision):
-        if not (request.get(CONFIGURATION_KEY) or "").strip():
+        macros_differ = bool((request.get(MACROS_KEY) or {}).get("differs"))
+        if not ((request.get(CONFIGURATION_KEY) or "").strip()
+                or macros_differ):
             return (f"both inputs were built from the same coresoftware "
                     f"commit ({revision['from']}), so no commit can explain "
-                    "the difference; pass --config-diff FILE describing how "
-                    "their configuration differs (configuration mode)")
+                    "the difference; give the Fun4All macros of each input "
+                    "in labels.csv (macros_commit, steering_macro, "
+                    "macros_local_diff, alignment_macros) or pass "
+                    "--config-diff FILE describing how their configuration "
+                    "differs (configuration mode)")
         revision["mode"] = "configuration"
     return None
 
@@ -701,6 +744,33 @@ def configuration_section(request: dict) -> str | None:
             "reviewer; macro settings, not code in this repository)\n" + text)
 
 
+def macros_section(request: dict) -> str | None:
+    """The prepared Fun4All macros part (stdiag/macros.py), if any."""
+    return (request.get(MACROS_KEY) or {}).get("section") or None
+
+
+def macros_access(macros: dict | None) -> tuple[list[str], list[str],
+                                                 list[str]]:
+    """(--add-dir arguments, extra allow rules, extra deny rules) for the
+    macros clone and the local macro folders. git -C is allowed only on
+    the exact clone path, in read-only forms."""
+    if not macros:
+        return [], [], []
+    dirs = [path for path in [macros.get("clone"), *macros.get("read_dirs", [])]
+            if path]
+    add_dirs = [argument for path in dirs for argument in ("--add-dir", path)]
+    clone = macros.get("clone")
+    if not clone:
+        return add_dirs, [], []
+    allow = [f"Bash(git -C {clone} {command} *)"
+             for command in ("log", "show", "diff", "blame", "rev-parse",
+                             "ls-files", "status")]
+    deny = [rule for command in ("log", "show", "diff")
+            for rule in (f"Bash(git -C {clone} {command} --output*)",
+                         f"Bash(git -C {clone} {command} * --output*)")]
+    return add_dirs, allow, deny
+
+
 def in_scope_path(name: str, with_config: bool = False) -> bool:
     return any(name == path or name.startswith(path + "/")
                for path in scope_paths(with_config))
@@ -764,7 +834,7 @@ def build_request(finding: dict, revision: dict, labels: dict,
     (configuration mode: the scope with tier 3 and no commit list)."""
     configuration = configuration_mode(revision)
     shown = {key: value for key, value in finding.items()
-             if key != CONFIGURATION_KEY}
+             if key not in (CONFIGURATION_KEY, MACROS_KEY)}
     sections = [
         "## Finding\n```json\n" + json.dumps(shown, indent=2) + "\n```",
         "## Versions to compare\n```json\n" + json.dumps(revision, indent=2)
@@ -773,6 +843,7 @@ def build_request(finding: dict, revision: dict, labels: dict,
         "are unknown)\n```json\n" + json.dumps(shown_labels(labels), indent=2)
         + "\n```",
         configuration_section(finding),
+        macros_section(finding),
         local_diff_section(labels, configuration),
         "## Code map\n" + CODE_MAP.read_text(),
         (configuration_scope_section(repo, revision) if configuration
@@ -798,20 +869,24 @@ def claude_command(claude: str, model: str, effort: str,
                    session_id: str | None = None,
                    resume: bool = False,
                    output_format: str = "text",
-                   configuration: bool = False) -> list[str]:
+                   configuration: bool = False,
+                   macros: dict | None = None) -> list[str]:
     """One-shot when session_id is None; otherwise a dialogue turn.
-    configuration: same build on both sides (CONFIG_PROMPT)."""
+    configuration: same build on both sides (CONFIG_PROMPT); macros: the
+    prepared Fun4All macros part (MACROS_PROMPT and read access)."""
     prompt = ((CONFIG_PROMPT if configuration else EXPERT_PROMPT)
+              + (MACROS_PROMPT if macros else "")
               + (DIALOGUE_PROTOCOL if session_id else ""))
+    add_dirs, allow, deny = macros_access(macros)
     # stream-json (live progress, agent_stream.py) needs --verbose with -p.
     verbose = ["--verbose"] if output_format == "stream-json" else []
     return [claude, "-p", "--output-format", output_format, *verbose,
             "--model", model,
             "--effort", effort,
             "--tools", "Read,Grep,Glob,Bash",
-            "--allowedTools", *ALLOWED_TOOLS,
-            "--disallowedTools", *DISALLOWED_TOOLS,
-            "--permission-mode", "dontAsk",
+            "--allowedTools", *ALLOWED_TOOLS, *allow,
+            "--disallowedTools", *DISALLOWED_TOOLS, *deny,
+            "--permission-mode", "dontAsk", *add_dirs,
             "--strict-mcp-config", *session_arguments(session_id, resume),
             "--append-system-prompt", prompt]
 
@@ -843,15 +918,17 @@ def ask_expert(finding: dict, revision: dict, labels: dict,
         sys.exit(f"ERROR: {repo} is not a git checkout.")
     request = build_request(finding, revision, labels, repo)
     configuration = configuration_mode(revision)
+    macros = finding.get(MACROS_KEY)
     if dry_run:
         return describe_dry_run(
-            expert_prompt(revision), request, repo,
+            expert_prompt(revision) + (MACROS_PROMPT if macros else ""),
+            request, repo,
             claude_command("claude", model, effort,
-                           configuration=configuration))
+                           configuration=configuration, macros=macros))
     text, usage = run_claude_stream(
         claude_command(find_claude(), model, effort,
                        output_format="stream-json",
-                       configuration=configuration),
+                       configuration=configuration, macros=macros),
         request, repo, "coresoftware expert", env=agent_environment(repo),
         header=f"coresoftware expert (effort {effort})")
     if usage_out is not None:
@@ -862,12 +939,13 @@ def ask_expert(finding: dict, revision: dict, labels: dict,
 
 def expert_turn(text: str, session_id: str, resume: bool,
                 repo: Path = DEFAULT_REPO, model: str = DEFAULT_MODEL,
-                effort: str = "high", configuration: bool = False) -> str:
+                effort: str = "high", configuration: bool = False,
+                macros: dict | None = None) -> str:
     """One dialogue turn of the coresoftware expert in its own session."""
     reply, _ = run_claude_stream(
         claude_command(find_claude(), model, effort, session_id, resume,
                        output_format="stream-json",
-                       configuration=configuration),
+                       configuration=configuration, macros=macros),
         text, repo, "coresoftware expert", env=agent_environment(repo))
     return reply
 

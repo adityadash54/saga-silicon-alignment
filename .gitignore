@@ -15,6 +15,14 @@ dist/
 # External checkouts and snapshots (regenerate; see README)
 coresoftware/
 tracking_docs/
+# Local clone of the sPHENIX macros repository (STDIAG_MACROS)
+/sPHENIX_macros/
+# The user's own Fun4All macros given to the experts per label
+# (labels.csv steering_macro, alignment_macros); they hold local and
+# cluster paths
+/macros/Fun4All_*.C
+/macros/Trkr_Reco.C
+/macros/PrunedSeedEventFilter.h
 
 # Alignment literature (publisher PDFs; some have no .pdf extension) and its
 # search index (stdiag-literature index)

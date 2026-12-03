@@ -40,7 +40,8 @@ STATUSES = {"continue", "converged", "needs_human"}
 
 # Replaceable in tests; each takes (text, session_id, resume, repo, model,
 # effort) and returns the agent's reply. In configuration mode the
-# coresoftware turn also gets configuration=True.
+# coresoftware turn also gets configuration=True; with Fun4All macros both
+# turns get macros=<prepared macros part>.
 TURN_FUNCTIONS = {"coresoftware": coresoftware_expert.expert_turn,
                   "tracking": tracking_expert.tracking_turn}
 
@@ -149,6 +150,11 @@ def run(state: dict, state_path: Path) -> dict:
         extra = ({"configuration": True} if agent == "coresoftware"
                  and coresoftware_expert.configuration_mode(
                      state["initial"]["revision"]) else {})
+        # Both experts read the Fun4All macros (clone, local folders).
+        macros = state["initial"]["request"].get(
+            coresoftware_expert.MACROS_KEY)
+        if macros:
+            extra["macros"] = macros
         progress(f"[round {state['round']}] {NAMES[agent]}, turn "
                  f"{state['turns_this_round'][agent] + 1} of "
                  f"{MAX_TURNS_PER_SIDE} (effort {state['effort']})")
@@ -263,11 +269,14 @@ def continue_dialogue(state_path: Path, note: str = "") -> dict:
 def dry_run_text(request: dict, revision: dict, labels: dict, repo: Path,
                  model: str, effort: str) -> str:
     """What the coresoftware expert would receive on turn 1."""
+    macros = request.get(coresoftware_expert.MACROS_KEY)
     command = coresoftware_expert.claude_command(
         "claude", model, effort, session_id="<new-session-uuid>",
-        configuration=coresoftware_expert.configuration_mode(revision))
+        configuration=coresoftware_expert.configuration_mode(revision),
+        macros=macros)
     return coresoftware_expert.describe_dry_run(
         coresoftware_expert.expert_prompt(revision)
+        + (coresoftware_expert.MACROS_PROMPT if macros else "")
         + coresoftware_expert.DIALOGUE_PROTOCOL,
         coresoftware_expert.build_request(request, revision, labels, repo)
         + f"\n\nYou have {MAX_TURNS_PER_SIDE} turn(s) left in round 1, "

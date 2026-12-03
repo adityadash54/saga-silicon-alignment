@@ -2,6 +2,10 @@
 
 STDIAG_CORESOFTWARE   coresoftware git checkout searched by the experts
                       (default: ../coresoftware next to this repository)
+STDIAG_MACROS         sPHENIX macros git checkout (common/ and the upstream
+                      steering macros) read by the experts when labels.csv
+                      gives a macros_commit (default: sPHENIX_macros/ in
+                      this repository, git-ignored)
 STDIAG_TRACKING_DOCS  ACTS / Millepede-II snapshot made by
                       `python -m stdiag.fetch_tracking_docs`
                       (default: tracking_docs/ in this repository, git-ignored)
@@ -36,6 +40,8 @@ DOCS_MAP = MAPS_DIR / "tracking_docs_map.md"
 
 CORESOFTWARE = Path(os.environ.get(
     "STDIAG_CORESOFTWARE", REPO_ROOT.parent / "coresoftware")).resolve()
+MACROS = Path(os.environ.get(
+    "STDIAG_MACROS", REPO_ROOT / "sPHENIX_macros")).resolve()
 TRACKING_DOCS = Path(os.environ.get(
     "STDIAG_TRACKING_DOCS", REPO_ROOT / "tracking_docs")).resolve()
 MILLEPEDE_REPO = Path(os.environ.get(

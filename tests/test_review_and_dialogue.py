@@ -114,6 +114,46 @@ def test_same_build_needs_a_configuration_difference(monkeypatch,
     assert "FLAG_A=1 selects module B" in printed
 
 
+def test_fun4all_macros_from_labels(monkeypatch, findings_file, git_repo,
+                                    scripted):
+    repo, commits = git_repo
+    folder = findings_file.parent
+    (folder / "steer_a.C").write_text("FLAG_A = false;\nRun();\n")
+    (folder / "steer_b.C").write_text("Run();\n")
+    labels = folder / "labels_macros.csv"
+
+    def write_labels(steer_b):
+        labels.write_text(
+            "label,coresoftware_commit,steering_macro\n"
+            f"Iter0,{commits[1]},steer_a.C\nIter1,{commits[1]},{steer_b}\n")
+
+    # Same build, identical steering macros: nothing can explain it.
+    write_labels("steer_a.C")
+    assert "give the Fun4All macros" in cli(
+        monkeypatch, "ask", str(findings_file), "F1", "--repo", str(repo),
+        "--labels", str(labels))
+
+    # Same build, steering macros differ: configuration mode without
+    # --config-diff; both experts get the macros part on every turn.
+    write_labels("steer_b.C")
+    calls = scripted([reply("continue", body="Hypothesis: FLAG_A"),
+                      reply("continue"), reply("converged")])
+    cli(monkeypatch, "ask", str(findings_file), "F1", "--repo", str(repo),
+        "--labels", str(labels))
+    state = latest_state(findings_file)
+    assert state["initial"]["revision"]["mode"] == "configuration"
+    assert [sorted(call["options"]) for call in calls] == [
+        ["configuration", "macros"], ["macros"], ["configuration", "macros"]]
+    assert "-FLAG_A = false;" in calls[0]["text"]
+    assert "## Fun4All macros of the inputs" in calls[1]["text"]
+
+    # check passes the recorded macros part on as well.
+    monkeypatch.setattr(review, "check_answer",
+                        lambda request, *rest: json.dumps(request))
+    printed = cli(monkeypatch, "check", str(findings_file), "F1", "--dry-run")
+    assert "FLAG_A = false" in printed
+
+
 def test_limit_pause_and_continue(monkeypatch, findings_file, git_repo,
                                   scripted):
     repo, commits = git_repo
