@@ -43,6 +43,10 @@ tracking_docs/
 # (evals/coresoftware_expert/cases.example.json shows the format)
 /evals/coresoftware_expert/cases.json
 /evals/coresoftware_expert/PROPOSED_CASES.md
+# Permissions test cases and their proposal: same reason
+# (evals/permissions/cases.example.json shows the format)
+/evals/permissions/cases.json
+/evals/permissions/PROPOSED_CASES.md
 
 # Local Claude Code settings (personal permissions)
 .claude/settings.local.json
