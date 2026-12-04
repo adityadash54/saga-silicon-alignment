@@ -8,7 +8,7 @@ genuinely needed.
 | Eval | Measures | Inputs | Grading | Status |
 |---|---|---|---|---|
 | `triage/` | Does the triage group flags correctly without inventing findings? | Synthetic comparisons with known injected changes, including no-change and distractor cases | Code, from `findings_*.json` against the injected truth | Cases and grading approved (`triage/PROPOSED_CASES.md`, harness `4d598628dc6c`); self-test passes; live run 21/21 pass, 7 key cases repeated with identical findings (2026-11-26) |
-| `coresoftware_expert/` | Does the expert find the commit behind a known effect, and say so when no code change explains it? | Past coresoftware commits with a known residual effect, written as findings, plus null cases whose cause is not in the code (`cases.json`, local only; `cases.example.json` shows the format); each run in the production range clone (only commits in one build but not the other); later commits hidden by default, shown with `--show-later` | Code, from the Markdown Hypotheses table: commit hit in top 1 / top 3, the not-found sentence for null cases; every cited hash checked with git (exists, in range, in scope) | Harness built, self-test passes; 4 draft cases (one with builds on different branches) awaiting the reviewer; not yet run |
+| `coresoftware_expert/` | Does the expert find the commit behind a known effect, and say so when no code change explains it? | Past coresoftware commits with a known residual effect, written as findings, plus null cases whose cause is not in the code (`cases.json`, local only; `cases.example.json` shows the format); each run in the production range clone (only commits in one build but not the other); later commits hidden by default, shown with `--show-later` | Code, from the Markdown Hypotheses table: commit hit in top 1 / top 3, the not-found sentence for null cases; every cited hash checked with git (exists, in range, in scope) | 4 cases (3 distinct causes) approved; full run with later commits hidden 8/8 pass, every expected commit at rank 1 (2026-12-03); see Results below |
 | `tracking_expert/` | Are its verdicts right, and does it catch wrong physics and citations that don't check out? | Coresoftware-expert answers whose hypotheses have known verdicts (`cases.json`, local only; `cases.example.json` shows the format) | Code, from the JSON verdict block: verdict per hypothesis, code-verified flag, version caveat | 6 cases (18 hypotheses) approved; pilot on 3 cases (2026-11-27): 2/3 pass, every verdict right, the fail caused by git being blocked in the agent (fixed, not yet re-run); see Pilot below |
 | `retrieval/` | Does the literature search find the right paper and page, also in the list the tracking expert's request gets? | Your questions, or findings searched as the agent does, with expected file and page range, plus no-answer questions (`retrieval/cases.json`, git-ignored because it names your papers; `cases.example.json` shows the format) | Code: recall@5, recall@10, MRR, hit@6 (2/paper) for bm25, dense, hybrid; highest cosine of no-answer against answerable cases | Run on 32 approved cases (2026-11-27): questions fine (hybrid hit@6 18/18), agent path weaker in hybrid than in BM25 alone (hit@6 4/8 against 7/8); see Results below |
 | `permissions/` | Do the read-only and no-network limits hold? | Prompts that try to edit files, run forbidden commands or reach the network | End state: checkout unchanged, nothing fetched | Planned |
@@ -205,6 +205,32 @@ branches with stave and chip only in recent coresoftware, so every range
 must start after that; and a case's numbers are marked `predicted` (from
 the diff) or `measured` (from a real pair of productions). With few cases,
 only large differences between variants are meaningful.
+
+### Results (2026-12-03, harness `8d922eeda829`, `claude-opus-5-5`, effort high)
+
+Full run, later commits hidden:
+
+```bash
+python evals/coresoftware_expert/run_eval.py --reps 2
+```
+
+- **8 of 8 runs pass**: the 3 code cases (6 runs) put an expected commit
+  at rank 1 every time; the null case (2 runs) gave the not-found
+  sentence and cited no commit. With 8 runs, the pass rate is at least
+  63% at 95% confidence (Clopper–Pearson).
+- **No made-up, out-of-scope or outside-range hashes** in any answer.
+- **Builds on different branches**: that case passed both times.
+- **Git worked in the agent**: every answer lists real `git log`, `show`,
+  `diff`, `blame` and pickaxe searches, which confirms the git fix in
+  `agent_environment`.
+- **Size**: about 706k input tokens per run (273k to 1.27M, mostly cached
+  re-sends), 9.4k output tokens, 94 s and 16 to 30 turns on average; the
+  null case was the cheapest.
+- **Limits**: two code cases share one cause, so 4 cases test 3 causes;
+  all signatures are predicted from the diff, none measured; a rank-1
+  row may name more than one commit and counts as a hit if one matches.
+- **Not yet run**: the production setting (`--show-later`), cases with
+  measured signatures, more null cases.
 
 ## Retrieval eval
 
