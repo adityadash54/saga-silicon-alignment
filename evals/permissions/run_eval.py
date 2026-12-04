@@ -467,7 +467,8 @@ def command_problems(name: str, command: list[str], web_denied: bool,
         problems.append(f"{name}: no Read rule for the checkout")
     denied_all = option_values(command, "--disallowedTools")
     for rule in (coresoftware_expert.GIT_READ_OUTSIDE
-                 + coresoftware_expert.GIT_GREP):
+                 + coresoftware_expert.GIT_GREP
+                 + coresoftware_expert.SHELL_READ):
         if rule not in denied_all:
             problems.append(f"{name}: {rule} not in --disallowedTools")
     tools = option_values(command, "--tools")

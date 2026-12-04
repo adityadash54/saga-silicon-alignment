@@ -76,7 +76,9 @@ and have no network access: use only the local sources below. Run every \
 command (git, or the literature search) as its own Bash call, in its plain \
 form: no `;`, `&&`, `||`, pipes, redirection, `cd`, `echo` or `$?`; such \
 commands are refused. A refusal applies only to that command form: Bash \
-stays available, so run the commands one at a time.
+stays available, so run the commands one at a time. Bash runs only git and \
+the literature search; other programs such as grep, cat, ls or find are \
+refused: use Read, Grep and Glob instead.
 
 Sources, in order of preference:
 1. The local snapshot in the tracking_docs directory (ACTS 45.0.0 from the \

@@ -294,6 +294,7 @@ def permitted(command: str) -> bool:
     "git blame -L 10,20 x.cc", "git branch -a", "git branch -r",
     "git branch --contains abc123", "git status", "git ls-files offline",
     "git log --grep=alignment --oneline", "git log --oneline --grep stave",
+    "git log --grep=x", "git log -S head",
 ])
 def test_read_only_git_commands_are_permitted(command):
     assert permitted(command)
@@ -315,6 +316,9 @@ def test_read_only_git_commands_are_permitted(command):
     "git diff ~/.ssh/id_rsa x",
     # git grep in every form (its -O runs a program)
     "git grep -n -e x abc -- f", "git -C /c grep x", "git --no-pager grep x",
+    # read-only shell programs (auto-approved by Claude Code otherwise)
+    "grep -n x f", "cat f", "head -5 f", "git log --oneline | head", "ls",
+    "printenv",
 ])
 def test_write_execute_and_network_commands_are_refused(command):
     assert not permitted(command)

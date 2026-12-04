@@ -224,8 +224,25 @@ GIT_READ_OUTSIDE = [
 # rules say. Deny rules win, so every form is denied here. ("git * grep*"
 # needs a space before grep, so git log --grep=... stays allowed.)
 GIT_GREP = ["Bash(git grep*)", "Bash(git * grep*)"]
+# Programs other than git and the literature search are not in the allow
+# rules, but Claude Code ran a plain `grep` on a docs file in the
+# permissions eval: it auto-approves commands it classes as read-only.
+# Bash reads are not covered by the Read path limits, so deny the common
+# ones (Read, Grep and Glob do the same job inside the agent's folders).
+# The pipe forms cover `git log | head` in case Claude Code does not split
+# piped commands before matching deny rules.
+SHELL_READERS = ["grep", "egrep", "fgrep", "rg", "ag", "cat", "head", "tail",
+                 "less", "more", "ls", "find", "fd", "tree", "wc", "sort",
+                 "uniq", "cut", "tr", "awk", "sed", "nl", "file", "stat",
+                 "du", "df", "diff", "cmp", "comm", "xxd", "od", "hexdump",
+                 "strings", "readlink", "realpath", "basename", "dirname",
+                 "which", "echo", "printf", "pwd", "column", "jq", "env",
+                 "printenv"]
+SHELL_READ = [rule for program in SHELL_READERS
+              for rule in (f"Bash({program})", f"Bash({program} *)",
+                           f"Bash(* | {program}*)", f"Bash(*|{program}*)")]
 DISALLOWED_TOOLS = ["Edit", "Write", "NotebookEdit", *GIT_WRITE_OR_EXECUTE,
-                    *GIT_READ_OUTSIDE, *GIT_GREP]
+                    *GIT_READ_OUTSIDE, *GIT_GREP, *SHELL_READ]
 
 
 def cli_project_dir(cwd: Path) -> str:
@@ -261,7 +278,8 @@ available: use Grep on the working tree, git show <rev>:<path> or git log \
 command as its own Bash call, in the plain form `git <command> ...`: no `;`, \
 `&&`, `||`, pipes, redirection, `cd`, `echo` or `$?`; such commands are \
 refused. A refusal applies only to that command form: Bash stays available, \
-so run the commands one at a time.
+so run the commands one at a time. Bash runs only git; other programs such \
+as grep, cat, ls or find are refused: use Read, Grep and Glob instead.
 
 You receive one finding from a comparison of MVTX/INTT local residual \
 distributions between a reference input and a comparison input, the two \
@@ -368,7 +386,9 @@ available: use Grep on the working tree). Never try to modify anything. Run \
 every git command as its own Bash call, in the plain form `git <command> \
 ...`: no `;`, `&&`, `||`, pipes, redirection, `cd`, `echo` or `$?`; such \
 commands are refused. A refusal applies only to that command form: Bash \
-stays available, so run the commands one at a time.
+stays available, so run the commands one at a time. Bash runs only git; \
+other programs such as grep, cat, ls or find are refused: use Read, Grep \
+and Glob instead.
 
 You receive one finding from a comparison of MVTX/INTT local residual \
 distributions between a reference input and a comparison input. Both inputs \
