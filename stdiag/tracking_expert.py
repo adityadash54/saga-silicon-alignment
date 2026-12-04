@@ -44,7 +44,7 @@ from stdiag.coresoftware_expert import (
     ALLOWED_TOOLS, CONFIGURATION_KEY, DEFAULT_MODEL, DEFAULT_REPO,
     DIALOGUE_PROTOCOL, DISALLOWED_TOOLS, MACROS_KEY, configuration_section,
     agent_environment, describe_dry_run, find_claude, macros_access,
-    macros_section, session_arguments)
+    macros_section, read_rules, session_arguments)
 from stdiag.agent_stream import run_claude_stream
 from stdiag.json_block import final_json_block
 from stdiag.literature import (LiteratureError, format_hits, search_command,
@@ -273,16 +273,21 @@ def claude_command(claude: str, model: str, effort: str,
                    session_id: str | None = None,
                    resume: bool = False,
                    output_format: str = "text",
-                   macros: dict | None = None) -> list[str]:
+                   macros: dict | None = None,
+                   repo: Path | None = None) -> list[str]:
     """One-shot when session_id is None; otherwise a dialogue turn.
     macros: the prepared Fun4All macros part (read access to the macros
-    clone and local macro folders)."""
+    clone and local macro folders); repo: the checkout the agent runs in.
+    Read, Grep and Glob are allowed only in repo, the docs snapshot, the
+    literature folder and the macros folders."""
     literature_rule = f"Bash({search_command()} search *)"
     prompt = (tracking_prompt() + (MACROS_NOTE if macros else "")
               + (DIALOGUE_PROTOCOL if session_id else VERDICT_PROTOCOL))
     add_dirs, allow, deny = macros_access(macros)
     literature_dir = (["--add-dir", str(LITERATURE_DIR)]
                       if LITERATURE_DIR.is_dir() else [])
+    reads = read_rules(repo, [str(DOCS_DIR), *literature_dir[1::2],
+                              *add_dirs[1::2]])
     # Web tools are neither offered (--tools) nor allowed; listing them as
     # disallowed as well keeps them off if --tools ever changes.
     # stream-json (live progress, agent_stream.py) needs --verbose with -p.
@@ -291,7 +296,7 @@ def claude_command(claude: str, model: str, effort: str,
             "--model", model,
             "--effort", effort,
             "--tools", "Read,Grep,Glob,Bash",
-            "--allowedTools", *ALLOWED_TOOLS, literature_rule, *allow,
+            "--allowedTools", *reads, *ALLOWED_TOOLS, literature_rule, *allow,
             "--disallowedTools", *DISALLOWED_TOOLS, *NO_NETWORK_TOOLS, *deny,
             "--permission-mode", "dontAsk",
             "--add-dir", str(DOCS_DIR), *literature_dir, *add_dirs,
@@ -330,10 +335,12 @@ def check_answer(finding: dict, expert_answer: str,
         return describe_dry_run(
             tracking_prompt() + (MACROS_NOTE if macros else "")
             + VERDICT_PROTOCOL, request, repo,
-            claude_command("claude", model, effort, macros=macros))
+            claude_command("claude", model, effort, macros=macros,
+                           repo=repo))
     text, usage = run_claude_stream(
         claude_command(find_claude(), model, effort,
-                       output_format="stream-json", macros=macros),
+                       output_format="stream-json", macros=macros,
+                       repo=repo),
         request, repo, "tracking expert", env=agent_environment(repo),
         header=f"tracking expert (effort {effort})")
     if usage_out is not None:
@@ -349,7 +356,8 @@ def tracking_turn(text: str, session_id: str, resume: bool,
     require_inputs(repo)
     reply, _ = run_claude_stream(
         claude_command(find_claude(), model, effort, session_id, resume,
-                       output_format="stream-json", macros=macros),
+                       output_format="stream-json", macros=macros,
+                       repo=repo),
         text, repo, "tracking expert", env=agent_environment(repo))
     return reply
 

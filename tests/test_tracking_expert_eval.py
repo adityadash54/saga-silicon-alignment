@@ -186,6 +186,7 @@ def test_agents_run_git_without_the_user_git_config(monkeypatch, tmp_path):
                                           "x") == "answer"
     env = seen["env"]
     assert env["GIT_CONFIG_GLOBAL"] == os.devnull
-    assert env["XDG_CONFIG_HOME"].startswith(str(tmp_path))
+    # Outside the checkout: the CLI writes $XDG_CONFIG_HOME/git/ignore.
+    assert not env["XDG_CONFIG_HOME"].startswith(str(tmp_path))
     assert not (tmp_path / ".stdiag-no-user-config").exists()
     assert env["PATH"] == os.environ["PATH"]          # rest inherited

@@ -273,7 +273,7 @@ def dry_run_text(request: dict, revision: dict, labels: dict, repo: Path,
     command = coresoftware_expert.claude_command(
         "claude", model, effort, session_id="<new-session-uuid>",
         configuration=coresoftware_expert.configuration_mode(revision),
-        macros=macros)
+        macros=macros, repo=repo)
     return coresoftware_expert.describe_dry_run(
         coresoftware_expert.expert_prompt(revision)
         + (coresoftware_expert.MACROS_PROMPT if macros else "")

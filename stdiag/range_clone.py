@@ -33,6 +33,7 @@ import json
 import os
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 MARKER = "stdiag-range.json"
@@ -41,10 +42,19 @@ SHARED_GLOB = "refs/shared/*"
 EXCLUDE_SHARED = ["--not", f"--glob={SHARED_GLOB}"]
 
 
+# A config folder outside every checkout: the Claude Code CLI writes
+# $XDG_CONFIG_HOME/git/ignore when it starts, which inside a checkout shows
+# up as an untracked file (in a range clone, or in the user's own checkout).
+NO_USER_CONFIG = Path(tempfile.gettempdir()) / "stdiag-no-user-config"
+
+
 def git_environment(cwd: Path) -> dict[str, str]:
-    """Environment for git without the user's global config."""
+    """Environment for git without the user's global config.
+
+    cwd is kept for the callers; the config folder no longer depends on it.
+    """
     return {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull,
-            "XDG_CONFIG_HOME": str(Path(cwd) / ".stdiag-no-user-config")}
+            "XDG_CONFIG_HOME": str(NO_USER_CONFIG)}
 
 
 def git(repo: Path, *arguments: str, check: bool = True

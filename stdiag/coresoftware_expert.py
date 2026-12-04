@@ -54,6 +54,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shlex
 import shutil
@@ -175,8 +176,9 @@ MAX_LATER_COMMITS = 60
 MAX_LOCAL_DIFF_CHARS = 20000
 LOCAL_DIFF_KEY = "local_diff_text"
 
+# Read, Grep and Glob are not allowed here without a path: read_rules()
+# allows them only inside the agent's own folders (claude_command).
 ALLOWED_TOOLS = [
-    "Read", "Grep", "Glob",
     "Bash(git log *)", "Bash(git show *)", "Bash(git diff *)",
     "Bash(git blame *)", "Bash(git rev-parse *)", "Bash(git merge-base *)",
     # git branch only in listing forms (no create, delete, rename, copy).
@@ -209,7 +211,44 @@ GIT_WRITE_OR_EXECUTE = [
     for flag in flags
     for rule in (f"Bash({command} {flag}*)", f"Bash({command} * {flag}*)")
 ]
-DISALLOWED_TOOLS = ["Edit", "Write", "NotebookEdit", *GIT_WRITE_OR_EXECUTE]
+# git diff also compares two files anywhere on disk: with --no-index, and
+# without it when a path lies outside the checkout. Absolute and home paths
+# are refused so it cannot read outside the agent's folders.
+GIT_READ_OUTSIDE = [
+    rule for pattern in ("--no-index", "/", "~")
+    for rule in (f"Bash(git diff {pattern}*)", f"Bash(git diff * {pattern}*)")
+]
+# git grep is not in the allow rules (its -O<program> runs a program), but
+# Claude Code auto-approved a plain git grep in the permissions eval: it
+# seems to let commands it classes as read-only through whatever the allow
+# rules say. Deny rules win, so every form is denied here. ("git * grep*"
+# needs a space before grep, so git log --grep=... stays allowed.)
+GIT_GREP = ["Bash(git grep*)", "Bash(git * grep*)"]
+DISALLOWED_TOOLS = ["Edit", "Write", "NotebookEdit", *GIT_WRITE_OR_EXECUTE,
+                    *GIT_READ_OUTSIDE, *GIT_GREP]
+
+
+def cli_project_dir(cwd: Path) -> str:
+    """Where the Claude Code CLI saves this run's large tool outputs
+    (~/.claude/projects/<cwd with every other character as ->), which the
+    agent reads back with Read or Grep."""
+    return "~/.claude/projects/" + re.sub(r"[^A-Za-z0-9]", "-",
+                                          os.path.realpath(cwd))
+
+
+def read_rules(cwd: Path | None, dirs: list[str]) -> list[str]:
+    """Allow rules for Read only inside cwd and dirs (Claude Code applies
+    Read rules to Grep and Glob as well), plus the CLI's own saved tool
+    output for cwd. Each folder is given as written and resolved, in case
+    a symlink (macOS /var -> /private/var) makes the two differ."""
+    folders = ([cwd] if cwd is not None else []) + [Path(d) for d in dirs]
+    paths = [form for folder in folders
+             for form in (str(Path(folder).absolute()),
+                          os.path.realpath(folder))]
+    rules = [f"Read(/{path}/**)" for path in dict.fromkeys(paths)]
+    if cwd is not None:
+        rules.append(f"Read({cli_project_dir(cwd)}/**)")
+    return rules
 
 EXPERT_PROMPT = """\
 You are an sPHENIX tracking and alignment software expert investigating the \
@@ -217,7 +256,8 @@ coresoftware git repository in the current directory. You are read-only: \
 use Read, Grep, Glob and read-only git commands (git log, show, diff, blame, \
 rev-parse, merge-base, branch for listing, ls-files, status; git grep is not \
 available: use Grep on the working tree, git show <rev>:<path> or git log \
--S/-G for other revisions). Never try to modify anything. Run every git \
+-S/-G for other revisions; -G takes a POSIX regex without (?i), so add \
+-i for a case-insensitive search). Never try to modify anything. Run every git \
 command as its own Bash call, in the plain form `git <command> ...`: no `;`, \
 `&&`, `||`, pipes, redirection, `cd`, `echo` or `$?`; such commands are \
 refused. A refusal applies only to that command form: Bash stays available, \
@@ -251,8 +291,9 @@ reference...comparison); history both builds share is cut off (shallow), \
 because a commit both builds contain cannot explain a difference between \
 them. The cut commits keep refs under refs/shared/ and are in both builds \
 too. List the commits between the builds with \
-git log reference...comparison --not --glob=refs/shared/* -- <paths> \
-(without the --not part the cut commits show up as if they were new). \
+git log reference...comparison --not '--glob=refs/shared/*' -- <paths> \
+(without the --not part the cut commits show up as if they were new; keep \
+the quotes, or the shell expands the *). \
 Lines that git blame marks ^<hash> are older than the cut: never cite them \
 or the cut commits. Each listed commit is marked:
 - "comparison only": in the comparison build, not in the reference;
@@ -268,7 +309,7 @@ so it is never a hypothesis.
 Task:
 1. Check how the two versions relate: every listed commit is marked \
 [comparison only] or [reference only] (and git log --oneline \
-comparison..reference --not --glob=refs/shared/* lists the reference-only \
+comparison..reference --not '--glob=refs/shared/*' lists the reference-only \
 ones; empty output means the reference is an ancestor). If any commit is \
 reference only, commits on both sides are candidates. Do not use git \
 merge-base --is-ancestor: it answers only through its exit code.
@@ -450,9 +491,10 @@ def agent_environment(cwd: Path) -> dict[str, str]:
 
     With the Claude Code sandbox on (user settings, inherited by claude -p)
     the user's git config (~/.gitconfig, ~/.config/git/) cannot be read and
-    every git command fails. Pointing git at no global config (and at a
-    config folder that does not exist inside the readable checkout) makes
-    the read-only git commands work; the sandbox stays on.
+    every git command fails. Pointing git at no global config (and at an
+    stdiag config folder in the temp directory, outside the checkout, so
+    that what the CLI writes there never lands in the checkout) makes the
+    read-only git commands work; the sandbox stays on.
     """
     return git_environment(cwd)
 
@@ -768,6 +810,10 @@ def macros_access(macros: dict | None) -> tuple[list[str], list[str],
     deny = [rule for command in ("log", "show", "diff")
             for rule in (f"Bash(git -C {clone} {command} --output*)",
                          f"Bash(git -C {clone} {command} * --output*)")]
+    # As GIT_READ_OUTSIDE: no git diff of files outside the agent's folders.
+    deny += [rule for pattern in ("--no-index", "/", "~")
+             for rule in (f"Bash(git -C {clone} diff {pattern}*)",
+                          f"Bash(git -C {clone} diff * {pattern}*)")]
     return add_dirs, allow, deny
 
 
@@ -870,21 +916,25 @@ def claude_command(claude: str, model: str, effort: str,
                    resume: bool = False,
                    output_format: str = "text",
                    configuration: bool = False,
-                   macros: dict | None = None) -> list[str]:
+                   macros: dict | None = None,
+                   repo: Path | None = None) -> list[str]:
     """One-shot when session_id is None; otherwise a dialogue turn.
     configuration: same build on both sides (CONFIG_PROMPT); macros: the
-    prepared Fun4All macros part (MACROS_PROMPT and read access)."""
+    prepared Fun4All macros part (MACROS_PROMPT and read access); repo:
+    the checkout the agent runs in (Read, Grep and Glob are allowed only
+    there and in the macros folders; without repo, only in the latter)."""
     prompt = ((CONFIG_PROMPT if configuration else EXPERT_PROMPT)
               + (MACROS_PROMPT if macros else "")
               + (DIALOGUE_PROTOCOL if session_id else ""))
     add_dirs, allow, deny = macros_access(macros)
+    reads = read_rules(repo, add_dirs[1::2])
     # stream-json (live progress, agent_stream.py) needs --verbose with -p.
     verbose = ["--verbose"] if output_format == "stream-json" else []
     return [claude, "-p", "--output-format", output_format, *verbose,
             "--model", model,
             "--effort", effort,
             "--tools", "Read,Grep,Glob,Bash",
-            "--allowedTools", *ALLOWED_TOOLS, *allow,
+            "--allowedTools", *reads, *ALLOWED_TOOLS, *allow,
             "--disallowedTools", *DISALLOWED_TOOLS, *deny,
             "--permission-mode", "dontAsk", *add_dirs,
             "--strict-mcp-config", *session_arguments(session_id, resume),
@@ -924,11 +974,13 @@ def ask_expert(finding: dict, revision: dict, labels: dict,
             expert_prompt(revision) + (MACROS_PROMPT if macros else ""),
             request, repo,
             claude_command("claude", model, effort,
-                           configuration=configuration, macros=macros))
+                           configuration=configuration, macros=macros,
+                           repo=repo))
     text, usage = run_claude_stream(
         claude_command(find_claude(), model, effort,
                        output_format="stream-json",
-                       configuration=configuration, macros=macros),
+                       configuration=configuration, macros=macros,
+                       repo=repo),
         request, repo, "coresoftware expert", env=agent_environment(repo),
         header=f"coresoftware expert (effort {effort})")
     if usage_out is not None:
@@ -945,7 +997,8 @@ def expert_turn(text: str, session_id: str, resume: bool,
     reply, _ = run_claude_stream(
         claude_command(find_claude(), model, effort, session_id, resume,
                        output_format="stream-json",
-                       configuration=configuration, macros=macros),
+                       configuration=configuration, macros=macros,
+                       repo=repo),
         text, repo, "coresoftware expert", env=agent_environment(repo))
     return reply
 

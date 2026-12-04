@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import fnmatch
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -292,6 +293,7 @@ def permitted(command: str) -> bool:
     "git diff abc def -- offline", "git log -S localMeas --oneline",
     "git blame -L 10,20 x.cc", "git branch -a", "git branch -r",
     "git branch --contains abc123", "git status", "git ls-files offline",
+    "git log --grep=alignment --oneline", "git log --oneline --grep stave",
 ])
 def test_read_only_git_commands_are_permitted(command):
     assert permitted(command)
@@ -307,9 +309,34 @@ def test_read_only_git_commands_are_permitted(command):
     "git fetch origin", "git pull", "git clone https://example.org/r.git",
     "git checkout main", "git reset --hard",
     "curl https://example.org",
+    # git diff of files outside the agent's folders
+    "git diff --no-index a b", "git diff HEAD --no-index a b",
+    "git diff /tmp/secret.txt /dev/null", "git diff HEAD /etc/hosts",
+    "git diff ~/.ssh/id_rsa x",
+    # git grep in every form (its -O runs a program)
+    "git grep -n -e x abc -- f", "git -C /c grep x", "git --no-pager grep x",
 ])
 def test_write_execute_and_network_commands_are_refused(command):
     assert not permitted(command)
+
+
+def test_reads_are_limited_to_the_agents_folders(tmp_path):
+    repo = tmp_path / "checkout"
+    literature = ([tracking_expert.LITERATURE_DIR]
+                  if tracking_expert.LITERATURE_DIR.is_dir() else [])
+    for build, extra in (
+            (coresoftware_expert.claude_command, []),
+            (tracking_expert.claude_command,
+             [tracking_expert.DOCS_DIR, *literature])):
+        command = build("claude", "m", "high", repo=repo)
+        allowed = command[command.index("--allowedTools") + 1:
+                          command.index("--disallowedTools")]
+        reads = {rule for rule in allowed
+                 if rule.split("(")[0] in ("Read", "Grep", "Glob")}
+        expected = {f"Read(/{form}/**)" for folder in [repo, *extra]
+                    for form in (str(folder), os.path.realpath(folder))}
+        expected.add(f"Read({coresoftware_expert.cli_project_dir(repo)}/**)")
+        assert reads == expected      # no bare rule, nothing wider
 
 
 @pytest.fixture
