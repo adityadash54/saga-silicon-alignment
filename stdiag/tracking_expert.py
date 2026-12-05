@@ -42,7 +42,8 @@ from pathlib import Path
 from stdiag import fetch_tracking_docs
 from stdiag.coresoftware_expert import (
     ALLOWED_TOOLS, CONFIGURATION_KEY, DEFAULT_MODEL, DEFAULT_REPO,
-    DIALOGUE_PROTOCOL, DISALLOWED_TOOLS, MACROS_KEY, configuration_section,
+    DIALOGUE_PROTOCOL, DISALLOWED_TOOLS, FIT_DEFINITION, MACROS_KEY,
+    configuration_section,
     agent_environment, describe_dry_run, find_claude, macros_access,
     macros_section, read_rules, session_arguments)
 from stdiag.agent_stream import run_claude_stream
@@ -111,7 +112,13 @@ measurement and bound-parameter definitions, residual = measurement - \
 prediction) and, where alignment is involved, with Millepede-II procedures \
 (residual and derivative sign consistency, unique global labels, constraints \
 for weak modes, entries cut, outlier treatment, solution method).
-- Verdict: consistent, partly consistent, inconsistent, or cannot verify.
+- Verdict: consistent, partly consistent, inconsistent, or cannot verify. \
+consistent: the code says what is claimed and the mechanism can produce the \
+signature, in kind and size. partly consistent: part of the claim holds and \
+the rest is unverified, not contradicted. inconsistent: the code or the \
+physics contradicts the claim, including a real change whose mechanism or \
+size cannot produce the signature. cannot verify: the sources at hand \
+cannot decide it.
 
 Also check for version problems: if sPHENIX code uses ACTS API that differs \
 from the 45.0.0 headers, say so. Do not present new hypotheses as findings; \
@@ -258,6 +265,7 @@ def build_request(finding: dict, expert_answer: str) -> str:
     configuration = configuration_section(finding)
     return "\n\n".join(part for part in [
         "## Finding\n```json\n" + json.dumps(shown, indent=2) + "\n```",
+        FIT_DEFINITION,
         configuration and (
             configuration + "\n\nWhere the colleague's hypotheses name "
             "modules or settings instead of commits, check the cited files "

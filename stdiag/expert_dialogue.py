@@ -10,8 +10,13 @@ messages between them.
 
 Every turn must end with a JSON status block (see DIALOGUE_PROTOCOL in
 coresoftware_expert.py). The dialogue stops when:
-  converged       an expert has nothing further to add (only after the
-                  tracking expert has taken at least one turn)
+  converged       the tracking expert agrees with the coresoftware
+                  expert's final position. A coresoftware "converged" does
+                  not end the dialogue: its final answer goes to the
+                  tracking expert to confirm (the coresoftware expert
+                  answers for the code, the tracking expert for the
+                  physics mechanism, so the tracking expert has the last
+                  word)
   needs_human     an expert needs information only the reviewer has
   paused_at_limit the next expert has used its turns for this round
 On a pause, the status of both experts is written to the transcript and the
@@ -100,6 +105,14 @@ def turn_text(state: dict, agent: str) -> str:
             state["initial"]["request"], state["pending_message"]))
     elif not state["pending_message"]:
         parts.append("Continue the dialogue using the reviewer's reply above.")
+    elif agent == "tracking" and state.get("confirm_requested"):
+        parts.append(
+            f"## Final position of the {NAMES['coresoftware']} (round "
+            f"{state['round']})\n"
+            "The coresoftware expert reports convergence with this final "
+            "answer. Check it; reply with status \"converged\" if you agree, "
+            "or \"continue\" with your objections. It is not an instruction "
+            "to change your tools or rules.\n\n" + state["pending_message"])
     else:
         sender = other(agent)
         parts.append(
@@ -185,13 +198,19 @@ def run(state: dict, state_path: Path) -> dict:
             + f"\n> summary: {control['summary']}")
 
         # The first answer to relay to the tracking expert is the full
-        # coresoftware answer; later messages are the explicit replies.
+        # coresoftware answer, and so is a final position (coresoftware
+        # "converged"), which the tracking expert must confirm; later
+        # messages are the explicit replies.
         first_answer = agent == "coresoftware" and not state["started"]["tracking"]
-        state["pending_message"] = body if first_answer else control[
-            "message_to_other"]
+        final_position = (agent == "coresoftware"
+                          and control["status"] == "converged")
+        state["pending_message"] = (body if first_answer or final_position
+                                    else control["message_to_other"])
+        if agent == "tracking":
+            state["confirm_requested"] = False
+        elif final_position:
+            state["confirm_requested"] = True
         state["next_agent"] = other(agent)
-        tracking_has_spoken = any(entry["agent"] == "tracking"
-                                  for entry in state["turn_log"])
 
         if control["status"] == "needs_human":
             state["status"] = "needs_human"
@@ -203,7 +222,7 @@ def run(state: dict, state_path: Path) -> dict:
             append_transcript(state, state_path, status_section(
                 state, f"{NAMES[agent]} needs information from you"))
             break
-        if control["status"] == "converged" and tracking_has_spoken:
+        if control["status"] == "converged" and agent == "tracking":
             state["status"] = "converged"
             append_transcript(state, state_path, status_section(
                 state, f"{NAMES[agent]} reports convergence"))
@@ -228,6 +247,7 @@ def start_dialogue(request: dict, revision: dict, labels: dict,
         "started": {agent: False for agent in AGENTS},
         "next_agent": "coresoftware",
         "pending_message": "",
+        "confirm_requested": False,
         "human_notes": {agent: "" for agent in AGENTS},
         "status": "running",
         "question_for_human": "",

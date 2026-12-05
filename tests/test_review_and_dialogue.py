@@ -72,13 +72,81 @@ def ask(monkeypatch, findings_file, finding, repo, commits):
 def test_converges(monkeypatch, findings_file, git_repo, scripted):
     repo, commits = git_repo
     calls = scripted([reply("continue", body="Hypothesis H1"),
-                      reply("continue"), reply("converged")])
+                      reply("continue"), reply("converged", body="Final H1"),
+                      reply("converged")])
     ask(monkeypatch, findings_file, "F1", repo, commits)
     state = latest_state(findings_file)
     assert state["status"] == "converged"
-    assert turns(state) == ["C1:continue", "T1:continue", "C2:converged"]
-    assert [call["resume"] for call in calls] == [False, False, True]
+    assert turns(state) == ["C1:continue", "T1:continue", "C2:converged",
+                            "T2:converged"]
+    assert [call["resume"] for call in calls] == [False, False, True, True]
     assert "Hypothesis H1" in calls[1]["text"]
+    # The tracking expert confirms the full final answer, not the summary.
+    assert "## Final position of the coresoftware expert" in calls[3]["text"]
+    assert "Final H1" in calls[3]["text"]
+    assert not state["confirm_requested"]
+
+
+def test_both_experts_get_the_fit_definition(monkeypatch, findings_file,
+                                             git_repo, scripted):
+    repo, commits = git_repo
+    calls = scripted([reply("continue"), reply("converged")])
+    ask(monkeypatch, findings_file, "F1", repo, commits)
+    # The INTT z sigma is the RMS of the box fit, sqrt(L^2/12 + s^2): both
+    # requests say so right after the finding.
+    for call in calls:
+        text = call["text"]
+        assert "## How the residual widths were fitted" in text
+        assert "sqrt(L^2/12 + s^2)" in text
+        assert text.index("## Finding") < text.index("## How the residual")
+
+
+def test_tracking_must_confirm_convergence(monkeypatch, findings_file,
+                                           git_repo, scripted):
+    repo, commits = git_repo
+    calls = scripted([reply("continue", body="H1 first"), reply("continue"),
+                      reply("converged", body="H1 final"),
+                      reply("continue", message="Mechanism does not hold"),
+                      reply("converged", body="Not found final"),
+                      reply("converged")])
+    ask(monkeypatch, findings_file, "F1", repo, commits)
+    state = latest_state(findings_file)
+    # A coresoftware "converged" never ends the dialogue: the tracking
+    # expert objected once, then agreed with the revised final position.
+    assert turns(state) == ["C1:continue", "T1:continue", "C2:converged",
+                            "T2:continue", "C3:converged", "T3:converged"]
+    assert state["status"] == "converged"
+    assert "H1 final" in calls[3]["text"]
+    assert "Mechanism does not hold" in calls[4]["text"]
+    assert "## Final position" not in calls[4]["text"]
+    assert "Not found final" in calls[5]["text"]
+    assert "## Final position" in calls[5]["text"]
+
+
+def test_final_position_waits_at_the_limit(monkeypatch, findings_file,
+                                           git_repo, scripted):
+    repo, commits = git_repo
+    # The tracking expert spends a turn on a question to the reviewer, so it
+    # has no turn left when the coresoftware expert converges: the dialogue
+    # pauses at the limit, and the confirmation comes in round 2.
+    calls = scripted([reply("continue"),
+                      reply("needs_human", question="Which tag?"),
+                      reply("continue"), reply("continue"), reply("continue"),
+                      reply("converged", body="Final answer"),
+                      reply("converged")])
+    ask(monkeypatch, findings_file, "F2", repo, commits)
+    assert latest_state(findings_file)["status"] == "needs_human"
+    cli(monkeypatch, "continue", str(findings_file), "F2", "--note", "tag X")
+    state = latest_state(findings_file)
+    assert state["status"] == "paused_at_limit"
+    assert turns(state) == ["C1:continue", "T1:needs_human", "T2:continue",
+                            "C2:continue", "T3:continue", "C3:converged"]
+    assert state["confirm_requested"]
+    cli(monkeypatch, "continue", str(findings_file), "F2")
+    state = latest_state(findings_file)
+    assert (state["status"], state["round"]) == ("converged", 2)
+    assert "## Final position" in calls[-1]["text"]
+    assert "Final answer" in calls[-1]["text"]
 
 
 def test_same_build_needs_a_configuration_difference(monkeypatch,
@@ -93,7 +161,8 @@ def test_same_build_needs_a_configuration_difference(monkeypatch,
     config.write_text("Reference: FLAG_A=0 selects module A.\n"
                       "Comparison: FLAG_A=1 selects module B.\n")
     calls = scripted([reply("continue", body="Hypothesis: module B"),
-                      reply("continue"), reply("converged")])
+                      reply("continue"), reply("converged"),
+                      reply("converged")])
     cli(monkeypatch, "ask", str(findings_file), "F1", "--repo", str(repo),
         "--from", same[0], "--to", same[1], "--config-diff", str(config))
     state = latest_state(findings_file)
@@ -101,7 +170,7 @@ def test_same_build_needs_a_configuration_difference(monkeypatch,
     # The coresoftware expert gets the configuration prompt on every turn,
     # the tracking expert never; both see the configuration difference.
     assert [call["options"] for call in calls] == [
-        {"configuration": True}, {}, {"configuration": True}]
+        {"configuration": True}, {}, {"configuration": True}, {}]
     assert "## Configuration difference" in calls[0]["text"]
     assert "FLAG_A=1 selects module B" in calls[0]["text"]
     assert "## Configuration difference" in calls[1]["text"]
@@ -137,13 +206,15 @@ def test_fun4all_macros_from_labels(monkeypatch, findings_file, git_repo,
     # --config-diff; both experts get the macros part on every turn.
     write_labels("steer_b.C")
     calls = scripted([reply("continue", body="Hypothesis: FLAG_A"),
-                      reply("continue"), reply("converged")])
+                      reply("continue"), reply("converged"),
+                      reply("converged")])
     cli(monkeypatch, "ask", str(findings_file), "F1", "--repo", str(repo),
         "--labels", str(labels))
     state = latest_state(findings_file)
     assert state["initial"]["revision"]["mode"] == "configuration"
     assert [sorted(call["options"]) for call in calls] == [
-        ["configuration", "macros"], ["macros"], ["configuration", "macros"]]
+        ["configuration", "macros"], ["macros"], ["configuration", "macros"],
+        ["macros"]]
     assert "-FLAG_A = false;" in calls[0]["text"]
     assert "## Fun4All macros of the inputs" in calls[1]["text"]
 
@@ -157,7 +228,7 @@ def test_fun4all_macros_from_labels(monkeypatch, findings_file, git_repo,
 def test_limit_pause_and_continue(monkeypatch, findings_file, git_repo,
                                   scripted):
     repo, commits = git_repo
-    calls = scripted([reply("continue")] * 6 + [reply("converged")])
+    calls = scripted([reply("continue")] * 6 + [reply("converged")] * 2)
     ask(monkeypatch, findings_file, "F1", repo, commits)
     state = latest_state(findings_file)
     assert state["status"] == "paused_at_limit"
@@ -168,7 +239,9 @@ def test_limit_pause_and_continue(monkeypatch, findings_file, git_repo,
     state = latest_state(findings_file)
     assert (state["status"], state["round"]) == ("converged", 2)
     assert "Focus X" in calls[-1]["text"]
-    assert calls[-1]["session"] == calls[0]["session"]
+    # Round 2 resumes both sessions; the tracking expert has the last word.
+    assert calls[-2]["session"] == calls[0]["session"]
+    assert calls[-1]["session"] == calls[1]["session"]
     assert "not paused" in cli(monkeypatch, "continue", str(findings_file), "F1")
 
 
@@ -190,10 +263,12 @@ def test_question_for_reviewer(monkeypatch, findings_file, git_repo,
 def test_missing_status_block_and_early_convergence(monkeypatch, findings_file,
                                                     git_repo, scripted):
     repo, commits = git_repo
-    scripted(["Plain answer", reply("continue"), reply("converged")])
+    scripted(["Plain answer", reply("continue"), reply("converged"),
+              reply("converged")])
     ask(monkeypatch, findings_file, "F1", repo, commits)
     state = latest_state(findings_file)
-    assert [entry["protocol_ok"] for entry in state["turn_log"]] == [False, True, True]
+    assert [entry["protocol_ok"] for entry in state["turn_log"]] == [
+        False, True, True, True]
 
     scripted([reply("converged"), reply("converged")])
     ask(monkeypatch, findings_file, "F1", repo, commits)

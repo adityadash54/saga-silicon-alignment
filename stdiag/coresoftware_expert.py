@@ -351,7 +351,11 @@ uncommitted changes in the tier 1 and tier 2 paths (git status, git diff -- \
 finding, say exactly: "{not_found}" Then list non-code causes to check \
 (alignment parameter file or TRACKINGALIGNMENT tag, masks and bad-channel \
 maps, macro settings) from the known configuration, without searching the \
-code for them.
+code for them. A commit whose mechanism, or the size of its effect, cannot \
+produce the signature does not explain the finding, even if it is the only \
+change in scope: put it under "Examined and ruled out" with the reason, not \
+in the Hypotheses table. Low confidence is for a mechanism that could \
+produce the signature but is not confirmed.
 6. If later changes are listed, check whether any of them fixes, reverts or \
 describes what you found.
 
@@ -487,6 +491,20 @@ module file:line it acts on.
 explains the finding: "{not_found}"
 """.replace("{not_found}", MACROS_NOT_FOUND)
 
+# What the finding's mean and sigma are (fit macros in macros/, which the
+# experts cannot read); without it an INTT z width is ambiguous.
+FIT_DEFINITION = """\
+## How the residual widths were fitted
+Each row is a fit of the local residual distribution of one MVTX chip or \
+INTT sensor (chip = -1: the whole stave or ladder), in local r-phi or local \
+z, for the reference and the comparison; VERTEX rows are track-to-vertex DCA \
+distributions. mean and sigma come from a core Gaussian fit, except for INTT \
+z, where the residual is dominated by the 16 or 20 mm strip length. There the \
+fit is a box of full length L convolved with a Gaussian of width s (the track \
+pointing resolution); mean is the box centre and sigma is the RMS of the \
+fitted shape, sqrt(L^2/12 + s^2) (L/sqrt(12) = 4.6 or 5.8 mm). So a width \
+change means the same as for the other rows."""
+
 DIALOGUE_PROTOCOL = """
 You are in a dialogue with another expert; a script relays messages between \
 you. End every turn with one fenced ```json block and nothing after it:
@@ -495,7 +513,12 @@ you. End every turn with one fenced ```json block and nothing after it:
 - status: "continue" if you need the other expert to respond; "converged" if \
 you have nothing further to add and the remaining points are agreed or \
 clearly stated as unresolved; "needs_human" if you need information only the \
-human reviewer has (for example which build or CDB tag produced an input).
+human reviewer has (for example which build or CDB tag produced an input). \
+The dialogue ends only when the tracking expert reports converged. When the \
+coresoftware expert reports converged, its answer goes to the tracking expert \
+as its final position to confirm, so the coresoftware expert then gives its \
+final answer in full (the same sections as its first answer, including the \
+Hypotheses table or the not-found sentence).
 - message_to_other: what the other expert should read next (questions, \
 critique, revised hypotheses), self-contained.
 - question_for_human: your question when status is "needs_human", else "".
@@ -903,6 +926,7 @@ def build_request(finding: dict, revision: dict, labels: dict,
              if key not in (CONFIGURATION_KEY, MACROS_KEY)}
     sections = [
         "## Finding\n```json\n" + json.dumps(shown, indent=2) + "\n```",
+        FIT_DEFINITION,
         "## Versions to compare\n```json\n" + json.dumps(revision, indent=2)
         + "\n```",
         "## Known configuration of the inputs (from labels.csv; empty fields "
