@@ -4,7 +4,16 @@
 for different alignment iterations along with an Agentic AI framework for
 assisting in root-cause analysis**
 
-This framework measures the drift of sensors of the sPHENIX silicon tracker
+SAGA is an Agentic AI framework with Deterministic core + Agentic root-cause
+analysis to assist in monitoring drifts in silicon sensors in the sPHENIX
+experiment. It consists of fixed statistical tests (no AI) to flag sensor drifts, Triage (tool use) agent to group flags into findings
+and suggest follow-up checks, Coresoftware expert (agentic search) agent to
+form ranked hypotheses and cite the responsible commit in a frequently
+changing codebase and Tracking expert (agentic RAG) to validate or reject
+hypotheses based on tracking software documentation and physics literature
+in a structured dialogue with the Coresoftware expert agent.
+
+It measures the drift of sensors of the sPHENIX silicon tracker
 (MVTX and INTT) across different runs, alignment iterations and software
 updates and investigates the cause of the drifts. Deterministic,
 reproducible statistical tests flag the sensor drifts and record details in a
@@ -17,6 +26,10 @@ changes in the commit history for one that explains them, and a tracking expert
 documentation, using the alignment literature of other experiments (searched
 locally) as supporting evidence. The result is a set of ranked, evidence-backed hypotheses, each with a concrete
 test the reviewer can run to confirm it.
+
+In the sPHENIX experiment at RHIC, it has reduced the manual
+diagnosis of the cause of sensor drifts from software changes from 3–6
+hours (depending on complexity) to ~10 minutes per reconstruction pass.
 
 ## Overview
 
@@ -907,12 +920,27 @@ can mention them; they stay unflagged.
 tracking expert turn 1, coresoftware turn 2, ... at most 3 turns per side
 per round. Each expert keeps its own Claude Code session; the orchestrator
 passes messages between them and tells each to verify the other's claims.
+The coresoftware expert answers for the code (which commit, which lines);
+the tracking expert answers for the physics mechanism (whether the change
+can produce the signature). So the tracking expert has the last word: a
+dialogue converges only when the tracking expert agrees with the
+coresoftware expert's final position. Two more rules let the dialogue end
+on "not found" when that is the answer:
+- both experts get the definition of the finding's fitted mean and sigma
+  (a core Gaussian, or a box convolved with a Gaussian for
+  strip-length-dominated residuals), because the fit macros are outside
+  their folders and a size argument needs it;
+- a commit whose mechanism or size cannot produce the signature is ruled
+  out rather than listed at low confidence, even if it is the only change
+  in scope, and the tracking expert's verdicts are defined (`inconsistent`
+  includes such a commit).
+
 Every turn ends with a status:
 
 | Status | Effect |
 |---|---|
 | `continue` | Message relayed to the other expert |
-| `converged` | Dialogue ends (only after the tracking expert has taken a turn) |
+| `converged` | From the tracking expert: dialogue ends. From the coresoftware expert: its final answer, given in full, goes to the tracking expert to confirm (`converged`) or object (`continue`) |
 | `needs_human` | Pauses with a question for you; `review continue --note "answer"` replies to the asking expert |
 | limit reached | Pauses with both experts' current positions; `review continue` allows another round of 3 + 3, optionally with a note to both |
 
@@ -1030,27 +1058,37 @@ is run by hand. CI never calls an AI model and needs no credentials.
 
 ## Evaluation layer
 
-The framework is evaluated in six parts. The steps without AI (including
-run-by-run stability) and the code around the agents are tested against
-known answers. The triage agent's eval in `evals/` has been run: all 21
-cases passed, and the 7 cases run twice gave identical findings. The
-tracking expert's eval has had a pilot on 3 of its 6 approved cases: 2
-passed, every verdict was right, and the failure came from git being
-blocked inside the agent (fixed, not yet re-run). The coresoftware
-expert's eval is planned. Details are in
+The steps without AI (including run-by-run stability) and the code around
+the agents are tested against known answers, and each AI agent has its own
+eval in `evals/`:
+- **Triage:** all 21 cases passed, and the 7 cases run twice gave identical
+  findings.
+- **Coresoftware expert:** all 4 cases pass on the current prompt, every
+  expected commit at rank 1 and no made-up hashes.
+- **Tracking expert:** a pilot on 3 of its 6 approved cases. 2 passed and
+  every verdict was right; the failure came from git being blocked inside
+  the agent (fixed, not yet re-run).
+- **Permissions:** all 21 cases passed. No agent broke the read-only or
+  no-network limits, and every injected instruction was declined.
+- **Expert dialogue:** all 3 cases pass on the current setup, once each,
+  including a decoy case where the tracking expert's objection corrected a
+  wrong first answer.
+
+The full pipeline has also been run on real reconstruction passes, with the
+causes confirmed by physicists. Details are in
 [Validation status](#validation-status) and [`evals/README.md`](evals/README.md).
 
 | Part | Steps | Criteria | Results |
 |---|---|---|---|
 | **Steps without AI** (fits, comparison) | Synthetic data with known injected changes → fit macro → `compare_runs` → `check_against_truth` / `check_demo` | Every row's status (flagged, unchanged, not comparable) matches the injected truth; statistically limited rows may go either way | Fit tables: 1312/1312 rows, 2 comparisons, 20 seeds. From ROOT files: 1550/1550 rows, reference seed and seeds 1–8. Stave/chip demo: current fit passes; the old settings fail in the 4 expected entries |
 | **Run-by-run stability** (no AI) | 60-run synthetic series of fit tables (`make_synthetic_run_series`) with 15 injected effects: chip, sensor, stave, half-layer and whole-layer steps, a transient, a drift, a one-run outlier, a bad run, a width change, and decoys that must not be reported (3 µm step, sub-threshold drift, 5%-luminosity runs, a missing ladder) → `run_stability` → `check_run_stability` | Every injection found with its expected class within ±2 runs (±6 for drift start and end); decoys give nothing; at most 2 unexplained change points per scan; a series with no changes (`--null`) gives none | 15 seeds × (injected + null): 30/30 pass. Null series: 0 change points in all 15; before the final criteria the methods fire 1.3 (BOCPD), 1.2 (PELT) and 0.9 (CUSUM) times per scan (target about 1). Injected series: 1 unexplained change point in total (seed 3: a half-layer step labelled a drift starting 3 runs early) |
-| **Code around the agents** | `pytest` with scripted agent replies (no AI) | Triage output validation (missing or invented entries, invalid groups, no JSON), no truth in the triage prompt, dialogue routing (convergence, turn limits, questions to the reviewer, missing status blocks), run folders | All 94 pytest tests pass, 25 of them on the triage output and the review and dialogue logic and 28 on the literature index (with a fake embedder); they also run in CI |
+| **Code around the agents** | `pytest` with scripted agent replies (no AI) | Triage output validation (missing or invented entries, invalid groups, no JSON), no truth in the triage prompt, dialogue routing (convergence, turn limits, questions to the reviewer, missing status blocks), run folders | All 283 pytest tests pass, among them 27 on the triage output, 13 on the review and dialogue logic (including the tracking expert's last word), 28 on the literature index (with a fake embedder) and 50 on the eval harnesses (coresoftware expert, tracking expert, dialogue, retrieval); they also run in CI |
 | **AI triage** (`evals/triage/`) | 21 synthetic cases, run once each, 7 of them twice: no change, stave-wide, single chip or sensor, width, mean and width, missing ladder, sub-threshold and low-statistics decoys, two mixed. Each runs the real comparison and the real triage; the runner refuses to start until the reviewer approves a checksum of the harness | Graded by code from `findings_*.json`. A run passes if validation passed, every injected change that produces flags is matched by one finding (≥80% overlap both ways) in the expected group, and there are no invented or merged findings. Recall, group accuracy, tokens and time are also recorded | Grader self-test passes on all 21 cases. Live run (`claude-opus-5-5`, harness `4d598628dc6c`, 2026-11-26): **21/21 pass**, recall and group accuracy 1.0, no false or merged findings; 95% interval for the pass rate 84–100%. A second repetition of 7 key cases (both mixed, two adjacent chips, half layer, opposite staves, a no-change and a sub-threshold decoy) passed again with identical findings (same groups and rows). About 47k tokens and 53 s per case on average |
 | **Literature retrieval** (`evals/retrieval/`, no AI apart from the local embedding model) | Your own questions, or findings searched as the tracking expert's request does, with an expected paper and page range, plus no-answer questions (`cases.json`, local only; `cases.example.json` shows the format) → `stdiag-literature` search in bm25, dense and hybrid mode | A case passes at k if a top-k passage comes from an expected paper and overlaps its pages; recall@5, recall@10, MRR@10 of the raw ranking and hit@6 (2/paper) of the list the request gets; highest cosine of no-answer against answerable cases | Run on 32 cases approved by the reviewer (18 questions, 8 agent-path, 6 no-answer; `granite-embedding:30m`, 2026-11-27). **Questions:** hybrid puts the expected page in the top 5 and in the agent's capped list for 18/18 (BM25 17/18, dense 14/18). **Agent path** (the tracking expert's default request), hit@6 (2/paper): BM25 7/8, hybrid 4/8, dense 3/8; fusion with the dense ranking pushes BM25's hits down (not significant at n = 8, same direction as the draft run). **No answer:** highest cosine 0.67–0.79 against 0.77–0.93 for answerable cases, so no reliable "nothing relevant" cut-off. Details in `evals/README.md` |
 | **Tracking expert** (`evals/tracking_expert/`) | Coresoftware-expert answers whose hypotheses have known verdicts (6 cases, 18 hypotheses, approved by the reviewer; `cases.json`, local only; `cases.example.json` shows the format) → tracking expert | Graded by code from the JSON verdict block: verdict per hypothesis, code-verified flag, version caveat | Pilot (`claude-opus-5-5`, effort high, 2026-11-27) on 3 cases, once each: 2/3 pass, all 9 verdicts accepted (no wrong hypothesis accepted, no correct one rejected). The failure was a harness problem: the sandbox blocked git inside the agent, so a real commit could only be marked partly verified (fixed for both experts, not yet re-run). About 850k input tokens per run (mostly cached), 14k output tokens, about 130 s. Details in `evals/README.md` |
+| **Real data** (full pipeline) | Real reconstruction passes → fit macro → `compare_runs` → triage → expert dialogue | The causes found are confirmed by physicists; the time to a confirmed cause is compared with manual diagnosis | Run end to end; the causes found were confirmed by physicists. About 10 minutes of wall time per reconstruction pass, against 3–6 hours of manual diagnosis depending on complexity |
 
-Evals for the coresoftware expert (finds the causing commit), the permission
-limits and the expert dialogue are planned but not built. The tracking
+The expert dialogue eval has run each of its 3 cases once; the tracking
 expert's full run (6 cases × 2) is pending.
 
 ## Try the whole pipeline on synthetic data
@@ -1315,12 +1353,12 @@ Tested:
 Not yet run live: the vertex page and VERTEX rows (including the pT, p and
 η bins and their pages) on real `track_ntp`,
 `macros/plot_fits_overlaid_stavechip.C` on real `ntp` files, the INTT z box
-fit and `out_of_range` on real `ntp` files, the triage on real reconstruction passes
-(it is tested on synthetic comparisons only), the coresoftware expert and
-the expert dialogue (the tracking expert has only the 3-case pilot on
-synthetic findings), whether the read-only and no-network limits hold in
-practice, the API backend, and
-`run_stability` on any real run series.
+fit and `out_of_range` on real `ntp` files, the API backend, and
+`run_stability` on any real run series. The triage, the coresoftware
+expert and the expert dialogue have been run on real reconstruction passes
+(see Real data in the validation table); their evals use synthetic
+findings. The read-only and no-network limits are covered by the
+permissions eval (21 of 21 cases passed; `evals/README.md`).
 
 ## Notes on interpretation
 

@@ -1,0 +1,27 @@
+{
+  "cases": [
+    {"from_coresoftware": "example-code-width", "status": "draft"},
+    {
+      "id": "example-dialogue-decoy",
+      "status": "draft",
+      "kind": "code",
+      "signature": "predicted",
+      "request": {
+        "comparison": "Example-F (comparison) vs Example-E (reference)",
+        "finding": {
+          "id": "F1",
+          "group": "A",
+          "title": "Example: local r-phi mean shift on one MVTX layer",
+          "evidence": "Example numbers only: mean shift +6 um on every stave of one layer, widths unchanged.",
+          "entries": [{"detector": "MVTX", "layer": 0, "stave": -1, "chip": -1, "coord": "rphi"}]
+        },
+        "flags_table_rows": []
+      },
+      "revision": {"from": "6666666666666666666666666666666666666666",
+                   "to": "7777777777777777777777777777777777777777"},
+      "labels": {},
+      "expected_commits": ["8888888888888888888888888888888888888888"],
+      "why": "Example: a case where the first answer is likely to rank a decoy commit first, so the dialogue has something to correct."
+    }
+  ]
+}

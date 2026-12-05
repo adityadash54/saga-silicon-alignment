@@ -47,6 +47,10 @@ tracking_docs/
 # (evals/permissions/cases.example.json shows the format)
 /evals/permissions/cases.json
 /evals/permissions/PROPOSED_CASES.md
+# Dialogue test cases and their proposal: same reason
+# (evals/dialogue/cases.example.json shows the format)
+/evals/dialogue/cases.json
+/evals/dialogue/PROPOSED_CASES.md
 
 # Local Claude Code settings (personal permissions)
 .claude/settings.local.json
