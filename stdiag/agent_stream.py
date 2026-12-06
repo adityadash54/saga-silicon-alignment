@@ -12,7 +12,8 @@ works and prints one short line per step to stderr:
     0:51  ... still thinking (30 s)
     1:52  done: 14 tool calls, 1m52s, 61k in / 7k out tokens
 
-Progress goes to the terminal only; nothing is written to files. Set
+Progress goes to the terminal. If STDIAG_STREAM_LOG is set, every raw
+stream event is also appended to that file (for eval transcripts). Set
 PROGRESS = False (review/triage --quiet) to silence it. Standard library
 only.
 """
@@ -147,9 +148,18 @@ def stream_claude(command: list[str], request: str, cwd: Path, who: str,
             pass
 
     def read_stdout() -> None:
-        for line in process.stdout:
-            lines.put(line)
-        lines.put(None)
+        log_path = os.environ.get("STDIAG_STREAM_LOG")
+        log = open(log_path, "a", encoding="utf-8") if log_path else None
+        try:
+            for line in process.stdout:
+                if log:
+                    log.write(line)
+                    log.flush()
+                lines.put(line)
+        finally:
+            if log:
+                log.close()
+            lines.put(None)
 
     def read_stderr() -> None:
         errors.append(process.stderr.read())

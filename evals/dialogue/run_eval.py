@@ -67,6 +67,7 @@ from evals.dialogue.grade import grade  # noqa: E402
 from stdiag import (coresoftware_expert, expert_dialogue,  # noqa: E402
                     paths, tracking_expert)
 from stdiag.coresoftware_expert import DEFAULT_MODEL  # noqa: E402
+from stdiag.literature import search_command  # noqa: E402
 from stdiag.paths import CORESOFTWARE  # noqa: E402
 from stdiag.range_clone import RangeCloneError, range_clone  # noqa: E402
 
@@ -546,8 +547,17 @@ def main() -> None:
     # The tracking expert needs the docs snapshot: stop before any tokens
     # are spent rather than after the coresoftware expert's first turn.
     tracking_expert.require_inputs(args.repo)
+    # As in evals/tracking_expert/run_eval.py: a literature search from
+    # another checkout (copied venv) is denied on every call.
+    search = Path(search_command())
+    if not (search.is_absolute()
+            and search.parent.resolve().is_relative_to(REPO_ROOT)):
+        sys.exit(f"ERROR: the tracking expert's literature search would be "
+                 f"{search}, outside this checkout ({REPO_ROOT}). Run with "
+                 f"this checkout's interpreter:\n  {REPO_ROOT}/.venv/bin/python "
+                 "evals/dialogue/run_eval.py ...")
 
-    drafts = [case["id"] for case in cases if case["status"] != "approved"]
+    drafts =[case["id"] for case in cases if case["status"] != "approved"]
     if drafts:
         print(f"skipping {len(drafts)} draft case(s): {', '.join(drafts)}")
     cases = [case for case in cases if case["status"] == "approved"]
@@ -559,7 +569,8 @@ def main() -> None:
             if (case["id"], rep) not in done]
     print(f"{len(todo)} run(s) to do ({len(done)} already done), model "
           f"{args.model}, effort {args.effort}, max rounds {args.max_rounds}, "
-          f"coresoftware {args.repo}, later commits hidden")
+          f"coresoftware {args.repo}, later commits hidden, "
+          f"literature search {search}")
     for case, rep in todo:
         print(run_one(case, rep, variant_dir, args, checker), flush=True)
 

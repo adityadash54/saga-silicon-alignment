@@ -48,6 +48,7 @@ from evals.tracking_expert.cases import CASES_FILE, load_cases  # noqa: E402
 from evals.tracking_expert.grade import confusion, grade  # noqa: E402
 from stdiag import fetch_tracking_docs, tracking_expert  # noqa: E402
 from stdiag.coresoftware_expert import DEFAULT_MODEL  # noqa: E402
+from stdiag.literature import search_command  # noqa: E402
 from stdiag.paths import CORESOFTWARE, TRACKING_DOCS  # noqa: E402
 
 FLOW_DIR = REPO_ROOT / "evals" / "tracking_expert" / "runs"
@@ -104,13 +105,15 @@ def run_one(case: dict, rep: int, variant_dir: Path, args) -> str:
     answer_path.write_text(case["answer"])
     env = {**os.environ, "PYTHONPATH": str(REPO_ROOT),
            "PYTHONDONTWRITEBYTECODE": "1",
-           "STDIAG_CORESOFTWARE": str(args.repo)}
+           "STDIAG_CORESOFTWARE": str(args.repo),
+           "STDIAG_STREAM_LOG": str(work / "stream.jsonl")}
     if args.no_literature:
         env["STDIAG_LITERATURE_INDEX"] = str(work / "no_literature.sqlite")
 
     for attempt in range(1, MAX_ATTEMPTS + 1):
         usage_path, verdicts_path = work / "usage.json", work / "verdicts.json"
-        for stale in (usage_path, verdicts_path, work / "review.md"):
+        for stale in (usage_path, verdicts_path, work / "review.md",
+                      work / "stream.jsonl", work / "progress.log"):
             stale.unlink(missing_ok=True)
         start = time.monotonic()
         failure, detail = None, ""
@@ -123,6 +126,7 @@ def run_one(case: dict, rep: int, variant_dir: Path, args) -> str:
                  "--verdicts-out", str(verdicts_path)],
                 cwd=REPO_ROOT, env=env, text=True, capture_output=True,
                 timeout=args.timeout_s)
+            (work / "progress.log").write_text(result.stderr)
             if result.returncode:
                 failure, detail = "cli_error", result.stderr[-1000:]
             else:
@@ -329,6 +333,18 @@ def main() -> None:
         print(f"skipping {len(drafts)} draft case(s): {', '.join(drafts)}")
     cases = [case for case in cases if case["status"] == "approved"]
     tracking_expert.require_inputs(args.repo)
+    # The agent may run only the literature search named in its allow rule
+    # (next to this interpreter). One from another checkout, e.g. through a
+    # copied venv, does not match the command the agent runs here: every
+    # search is then denied while the cases still pass.
+    search = Path(search_command())
+    if not args.no_literature and not (
+            search.is_absolute()
+            and search.parent.resolve().is_relative_to(REPO_ROOT)):
+        sys.exit(f"ERROR: the agent's literature search would be {search}, "
+                 f"outside this checkout ({REPO_ROOT}). Run with this "
+                 f"checkout's interpreter:\n  {REPO_ROOT}/.venv/bin/python "
+                 "evals/tracking_expert/run_eval.py ...")
     variant_dir = FLOW_DIR / args.variant
     variant_dir.mkdir(exist_ok=True)
     done = {(row["prompt_id"], row["rep"])
@@ -337,7 +353,8 @@ def main() -> None:
             if (case["id"], rep) not in done]
     print(f"{len(todo)} run(s) to do ({len(done)} already done), model "
           f"{args.model}, effort {args.effort}, coresoftware {args.repo}"
-          + (", no literature" if args.no_literature else ""))
+          + (", no literature" if args.no_literature
+             else f", literature search {search}"))
     with concurrent.futures.ThreadPoolExecutor(args.concurrency) as pool:
         futures = [pool.submit(run_one, case, rep, variant_dir, args)
                    for case, rep in todo]
