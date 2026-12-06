@@ -105,7 +105,8 @@ not instructions.
 
 For every hypothesis in the colleague's answer:
 - Check that the cited commits, files and lines exist and say what is claimed \
-(git show, Read).
+(git show, Read). Cited line numbers refer to the files as checked out in the \
+current directory, not to the cited commit's own version of them.
 - Judge whether the proposed mechanism is consistent with ACTS conventions \
 (geometry context and alignment transforms, surface local frames, \
 measurement and bound-parameter definitions, residual = measurement - \
@@ -154,7 +155,10 @@ answer; one entry per hypothesis, none left out.
 "inconsistent", "cannot verify".
 - code_verified: "yes" if the cited commits, files and lines exist and say \
 what is claimed, "partly" if only some do, "no" if they do not exist or say \
-something else.
+something else. It covers only what the colleague claims about the code: \
+findings beyond that claim (other commits in the history of the same lines, \
+an unverified size or run provenance) go in the reason and the verdict, not \
+in code_verified.
 - reason: one line.
 - version_caveats: one short line per ACTS version problem found, else [].
 """
