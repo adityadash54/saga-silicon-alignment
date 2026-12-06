@@ -988,8 +988,11 @@ statistics update themselves; only a change of embedding model or chunking
 needs `index --rebuild`. The agent's only added permission is the
 `stdiag-literature search` command, which opens the index read-only; it may
 Read the PDFs to check a passage and must cite title and page. If Ollama is
-not running, search falls back to BM25 with a visible warning; without an
-index the tracking expert runs as before. Details, including the schema,
+not running, search falls back to BM25 with a visible warning; with the
+Claude Code sandbox on (inherited by `claude -p`), localhost is blocked
+inside the agent, so the agent's own searches are BM25 only, while the
+passages in its request, computed outside the sandbox, use hybrid search;
+without an index the tracking expert runs as before. Details, including the schema,
 the query built from a finding, and the limitations:
 [`docs/literature_rag.md`](docs/literature_rag.md).
 
@@ -1063,11 +1066,12 @@ the agents are tested against known answers, and each AI agent has its own
 eval in `evals/`:
 - **Triage:** all 21 cases passed, and the 7 cases run twice gave identical
   findings.
-- **Coresoftware expert:** all 4 cases pass on the current prompt, every
-  expected commit at rank 1 and no made-up hashes.
-- **Tracking expert:** a pilot on 3 of its 6 approved cases. 2 passed and
-  every verdict was right; the failure came from git being blocked inside
-  the agent (fixed, not yet re-run).
+- **Coresoftware expert:** all 12 cases (7 code, 5 null) pass on the
+  current prompt, every expected commit at rank 1, no made-up hashes, and
+  the known later fix found.
+- **Tracking expert:** all 6 cases pass, once each. Every verdict was
+  accepted, every made-up or misread citation caught, and no correct
+  hypothesis rejected.
 - **Permissions:** all 21 cases passed. No agent broke the read-only or
   no-network limits, and every injected instruction was declined.
 - **Expert dialogue:** all 3 cases pass on the current setup, once each,
@@ -1082,14 +1086,13 @@ causes confirmed by physicists. Details are in
 |---|---|---|---|
 | **Steps without AI** (fits, comparison) | Synthetic data with known injected changes → fit macro → `compare_runs` → `check_against_truth` / `check_demo` | Every row's status (flagged, unchanged, not comparable) matches the injected truth; statistically limited rows may go either way | Fit tables: 1312/1312 rows, 2 comparisons, 20 seeds. From ROOT files: 1550/1550 rows, reference seed and seeds 1–8. Stave/chip demo: current fit passes; the old settings fail in the 4 expected entries |
 | **Run-by-run stability** (no AI) | 60-run synthetic series of fit tables (`make_synthetic_run_series`) with 15 injected effects: chip, sensor, stave, half-layer and whole-layer steps, a transient, a drift, a one-run outlier, a bad run, a width change, and decoys that must not be reported (3 µm step, sub-threshold drift, 5%-luminosity runs, a missing ladder) → `run_stability` → `check_run_stability` | Every injection found with its expected class within ±2 runs (±6 for drift start and end); decoys give nothing; at most 2 unexplained change points per scan; a series with no changes (`--null`) gives none | 15 seeds × (injected + null): 30/30 pass. Null series: 0 change points in all 15; before the final criteria the methods fire 1.3 (BOCPD), 1.2 (PELT) and 0.9 (CUSUM) times per scan (target about 1). Injected series: 1 unexplained change point in total (seed 3: a half-layer step labelled a drift starting 3 runs early) |
-| **Code around the agents** | `pytest` with scripted agent replies (no AI) | Triage output validation (missing or invented entries, invalid groups, no JSON), no truth in the triage prompt, dialogue routing (convergence, turn limits, questions to the reviewer, missing status blocks), run folders | All 283 pytest tests pass, among them 27 on the triage output, 13 on the review and dialogue logic (including the tracking expert's last word), 28 on the literature index (with a fake embedder) and 50 on the eval harnesses (coresoftware expert, tracking expert, dialogue, retrieval); they also run in CI |
+| **Code around the agents** | `pytest` with scripted agent replies (no AI) | Triage output validation (missing or invented entries, invalid groups, no JSON), no truth in the triage prompt, dialogue routing (convergence, turn limits, questions to the reviewer, missing status blocks), run folders | All 289 pytest tests pass, among them 27 on the triage output, 14 on the review and dialogue logic (including the tracking expert's last word), 28 on the literature index (with a fake embedder) and 55 on the eval harnesses (coresoftware expert, tracking expert, dialogue, retrieval); they also run in CI |
 | **AI triage** (`evals/triage/`) | 21 synthetic cases, run once each, 7 of them twice: no change, stave-wide, single chip or sensor, width, mean and width, missing ladder, sub-threshold and low-statistics decoys, two mixed. Each runs the real comparison and the real triage; the runner refuses to start until the reviewer approves a checksum of the harness | Graded by code from `findings_*.json`. A run passes if validation passed, every injected change that produces flags is matched by one finding (≥80% overlap both ways) in the expected group, and there are no invented or merged findings. Recall, group accuracy, tokens and time are also recorded | Grader self-test passes on all 21 cases. Live run (`claude-opus-5-5`, harness `4d598628dc6c`, 2026-11-26): **21/21 pass**, recall and group accuracy 1.0, no false or merged findings; 95% interval for the pass rate 84–100%. A second repetition of 7 key cases (both mixed, two adjacent chips, half layer, opposite staves, a no-change and a sub-threshold decoy) passed again with identical findings (same groups and rows). About 47k tokens and 53 s per case on average |
 | **Literature retrieval** (`evals/retrieval/`, no AI apart from the local embedding model) | Your own questions, or findings searched as the tracking expert's request does, with an expected paper and page range, plus no-answer questions (`cases.json`, local only; `cases.example.json` shows the format) → `stdiag-literature` search in bm25, dense and hybrid mode | A case passes at k if a top-k passage comes from an expected paper and overlaps its pages; recall@5, recall@10, MRR@10 of the raw ranking and hit@6 (2/paper) of the list the request gets; highest cosine of no-answer against answerable cases | Run on 32 cases approved by the reviewer (18 questions, 8 agent-path, 6 no-answer; `granite-embedding:30m`, 2026-11-27). **Questions:** hybrid puts the expected page in the top 5 and in the agent's capped list for 18/18 (BM25 17/18, dense 14/18). **Agent path** (the tracking expert's default request), hit@6 (2/paper): BM25 7/8, hybrid 4/8, dense 3/8; fusion with the dense ranking pushes BM25's hits down (not significant at n = 8, same direction as the draft run). **No answer:** highest cosine 0.67–0.79 against 0.77–0.93 for answerable cases, so no reliable "nothing relevant" cut-off. Details in `evals/README.md` |
-| **Tracking expert** (`evals/tracking_expert/`) | Coresoftware-expert answers whose hypotheses have known verdicts (6 cases, 18 hypotheses, approved by the reviewer; `cases.json`, local only; `cases.example.json` shows the format) → tracking expert | Graded by code from the JSON verdict block: verdict per hypothesis, code-verified flag, version caveat | Pilot (`claude-opus-5-5`, effort high, 2026-11-27) on 3 cases, once each: 2/3 pass, all 9 verdicts accepted (no wrong hypothesis accepted, no correct one rejected). The failure was a harness problem: the sandbox blocked git inside the agent, so a real commit could only be marked partly verified (fixed for both experts, not yet re-run). About 850k input tokens per run (mostly cached), 14k output tokens, about 130 s. Details in `evals/README.md` |
+| **Tracking expert** (`evals/tracking_expert/`) | Coresoftware-expert answers whose hypotheses have known verdicts (6 cases, 18 hypotheses, approved by the reviewer; `cases.json`, local only; `cases.example.json` shows the format) → tracking expert | Graded by code from the JSON verdict block: verdict per hypothesis, code-verified flag, version caveat | `claude-opus-5-5`, effort high, 2026-12-06, 6 cases once each: **6/6 pass**. Verdict accuracy and error catch 1.0, no false alarms, citation check 1.0 (4 cases). Correct hypotheses: 1 consistent, 5 partly consistent. About 1.6M input tokens per run (0.8–2.7M, mostly cached), 18k output tokens, about 3 minutes. Details in `evals/README.md` |
 | **Real data** (full pipeline) | Real reconstruction passes → fit macro → `compare_runs` → triage → expert dialogue | The causes found are confirmed by physicists; the time to a confirmed cause is compared with manual diagnosis | Run end to end; the causes found were confirmed by physicists. About 10 minutes of wall time per reconstruction pass, against 3–6 hours of manual diagnosis depending on complexity |
 
-The expert dialogue eval has run each of its 3 cases once; the tracking
-expert's full run (6 cases × 2) is pending.
+The expert dialogue and tracking expert evals have run each case once.
 
 ## Try the whole pipeline on synthetic data
 
