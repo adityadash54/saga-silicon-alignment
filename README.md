@@ -694,6 +694,43 @@ wait
 grep -H "validation" runs/Iter${A}_vs_Iter*/triage_report_*.md
 ```
 
+#### Three inputs: which one differs?
+
+Comparisons against one reference do not say whether a flag comes from the
+reference or from the comparison. With three inputs, compare all three pairs
+and let `stdiag.cross_pairs` (local, no AI) match every (detector, layer,
+stave, chip, coord) across them:
+
+```bash
+X=Iter0; Y=Iter1; Z=Iter2   # set according to the actual file names
+python -m stdiag.compare_runs inputs/residual_fits_$X.csv inputs/residual_fits_$Y.csv inputs/residual_fits_$Z.csv
+python -m stdiag.compare_runs inputs/residual_fits_$Y.csv inputs/residual_fits_$Z.csv
+python -m stdiag.cross_pairs runs/${X}_vs_${Y}/flags_*.csv \
+    runs/${X}_vs_${Z}/flags_*.csv runs/${Y}_vs_${Z}/flags_*.csv
+less runs/cross_*/cross_*.md
+```
+
+| Pairs flagged | Attribution |
+|---|---|
+| none | unchanged |
+| X–Y and X–Z, not Y–Z | X differs |
+| all three | all differ |
+| only X–Y | only X_vs_Y (not consistent: e.g. a change near the thresholds) |
+| any pair not comparable and not flagged | undetermined (not guessed) |
+
+The files can be given in any order and each pair in either orientation.
+It writes `cross_<A>_<B>_<C>.csv` (one row per key, with each pair's state
+and reason) and `cross_<A>_<B>_<C>.md` (counts and per-stave groups) to
+`runs/cross_<A>_<B>_<C>/` (or `--out-dir`); only these two files are
+replaced. It warns if an input's fit values differ between its two
+comparisons (a regenerated CSV), if the `summary_*.json` files show
+different criteria, or if VERTEX bin edges differ. For inputs with different
+statistics, add `--ignore-entries` (only the mean and width tests count) or
+compare with `--entries-normalization detector`; with raw counts nearly
+every row is "all differ". Then triage one comparison that contains the
+input that differs and send its findings to the experts as usual; the other
+flagged comparison is a cross-check.
+
 #### Example: the committed example pair
 
 `inputs/` also holds two synthetic tables, `residual_fits_example_iter0.csv`
