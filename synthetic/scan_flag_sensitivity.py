@@ -141,25 +141,26 @@ def error_model_text() -> str:
 # comparison); the width variants differ only in the width test, the mean
 # variants only in the mean test.
 THRESHOLD_SETS = {
-    "default": dict(z=1.96, min_factor=1.0, width=0.10, width_sig=3.0),
-    "min_x0.5": dict(z=1.96, min_factor=0.5, width=0.10, width_sig=3.0),
-    "min_x2": dict(z=1.96, min_factor=2.0, width=0.10, width_sig=3.0),
-    "z3": dict(z=3.0, min_factor=1.0, width=0.10, width_sig=3.0),
+    "default": dict(z=1.96, min_factor=1.0, width=0.20, width_sig=3.0),
+    "min_x0.5": dict(z=1.96, min_factor=0.5, width=0.20, width_sig=3.0),
+    "min_x2": dict(z=1.96, min_factor=2.0, width=0.20, width_sig=3.0),
+    "z3": dict(z=3.0, min_factor=1.0, width=0.20, width_sig=3.0),
     "w0.20": dict(z=1.96, min_factor=1.0, width=0.20, width_sig=None),
     "w0.15": dict(z=1.96, min_factor=1.0, width=0.15, width_sig=None),
     "w0.10": dict(z=1.96, min_factor=1.0, width=0.10, width_sig=None),
     "w0.20_sig3": dict(z=1.96, min_factor=1.0, width=0.20, width_sig=3.0),
 }
+DEFAULT_WIDTH_CUT = THRESHOLD_SETS["default"]["width"]
 SET_NAMES = list(THRESHOLD_SETS)
 MEAN_SETS = ["default", "min_x0.5", "min_x2", "z3"]
 WIDTH_SETS = ["default", "w0.20", "w0.15", "w0.10", "w0.20_sig3"]
 SET_DESCRIPTION = {
-    "default": "z > 1.96 and |dmu| > min shift; |dsigma/sigma| > 0.10 "
+    "default": "z > 1.96 and |dmu| > min shift; |dsigma/sigma| > 0.20 "
                "and width significance > 3",
     "min_x0.5": "minimum shift x 0.5",
     "min_x2": "minimum shift x 2",
     "z3": "z > 3 instead of 1.96",
-    "w0.20": "width cut 20%, no significance (old default)",
+    "w0.20": "width cut 20%, no significance",
     "w0.15": "width cut 15%, no significance",
     "w0.10": "width cut 10%, no significance",
     "w0.20_sig3": "width cut 20% and width significance > 3",
@@ -674,7 +675,8 @@ def build_summary(mean_frame: pd.DataFrame, width_frame: pd.DataFrame,
                      fmt_scale(p["up90"]), fmt_scale(p["an_up90"]),
                      fmt_scale(p["down50"]), fmt_scale(p["an_down50"]),
                      fmt_scale(p["down90"]), fmt_scale(p["an_down90"])])
-    out += ["### Width scale at 50% and 90% efficiency, default (10% and significance > 3)", "",
+    out += ["### Width scale at 50% and 90% efficiency, default "
+            f"({100 * DEFAULT_WIDTH_CUT:.0f}% and significance > 3)", "",
             markdown_table(["N per chip", "up 50% toy", "up 50% an.",
                             "up 90% toy", "up 90% an.", "down 50% toy",
                             "down 50% an.", "down 90% toy", "down 90% an."],
@@ -893,17 +895,19 @@ def make_plots(mean_frame, width_frame, labels, out_dir: Path) -> list[Path]:
                                         points["eff_width_lo"],
                                         points["eff_width_hi"]),
                         color=color, ecolor=color, **errorbar_style)
-        for cut in (0.9, 1.1):
+        for cut in (1.0 - DEFAULT_WIDTH_CUT, 1.0 + DEFAULT_WIDTH_CUT):
             ax.axvline(cut, color=MUTED, lw=0.8, ls="--")
-        ax.text(1.1, 1.03, " ±10% cut", color=MUTED, fontsize=8,
-                ha="left", va="bottom")
+        ax.text(1.0 + DEFAULT_WIDTH_CUT, 1.03,
+                f" ±{100 * DEFAULT_WIDTH_CUT:.0f}% cut", color=MUTED,
+                fontsize=8, ha="left", va="bottom")
         ax.set_ylim(-0.02, 1.08)
         ax.set_title(COMBO_NAME[combo], color=INK, fontsize=10, loc="left")
         ax.set_xlabel("Injected width scale σ_Cmp / σ_Ref")
         ax.set_ylabel("Flag efficiency (width test)")
         style(ax, plt)
     fig.suptitle("compare_runs width test, default threshold "
-                 "(|σ₂/σ₁ − 1| > 0.10 and significance > 3)", color=INK, fontsize=11)
+                 f"(|σ₂/σ₁ − 1| > {DEFAULT_WIDTH_CUT:.2f} and significance > 3)",
+                 color=INK, fontsize=11)
     curve_legend(fig)
     fig.tight_layout(rect=(0, 0.05, 1, 0.97))
     path = out_dir / "width_efficiency.png"
@@ -1191,7 +1195,7 @@ def make_cut_plots(frames: dict, columns: list[str], ratio: float,
                 pooled = width_points(frame, name, label)["pooled"]
                 curve(ax, pooled["sigma_scale"], pooled["eff"],
                       pooled["lo"], pooled["hi"], color, marker)
-            for cut in (0.9, 1.1):
+            for cut in (1.0 - DEFAULT_WIDTH_CUT, 1.0 + DEFAULT_WIDTH_CUT):
                 ax.axvline(cut, color=MUTED, lw=0.8, ls="--")
             ax.set_ylim(-0.02, 1.05)
             ax.set_title(column_title(label), color=INK, fontsize=9)
@@ -1202,7 +1206,8 @@ def make_cut_plots(frames: dict, columns: list[str], ratio: float,
         finish(fig, set_handles(WIDTH_SETS, lambda n: f"{n}: "
                                 f"{SET_DESCRIPTION[n]}"),
                "Width test: threshold options (all detectors pooled; value "
-               "at 1.00 = unchanged chips flagged; dashed: ±10%, the default cut)",
+               "at 1.00 = unchanged chips flagged; dashed: "
+               f"±{100 * DEFAULT_WIDTH_CUT:.0f}%, the default cut)",
                "width_cuts.png", 0.2, ncol=2)
 
     # Entries test: significance options, raw counts.

@@ -9,7 +9,7 @@ import pytest
 
 from stdiag.coresoftware_expert import TRACE_SCOPE
 from synthetic.dialogue_demo import inject_change
-from synthetic.dialogue_demo.make_demo_tables import INJECTIONS
+from synthetic.dialogue_demo.make_demo_tables import INJECTIONS, pcut_scales
 from tests.conftest import run_module
 
 
@@ -112,8 +112,16 @@ def test_pcut_tables_show_the_p_cut_signature(tmp_path):
     assert flags["flag_entries"].all() and (flags["entries_rel"] > 0.3).all()
     intt_z = flags[(flags["detector"] == "INTT") & (flags["coord"] == "z")]
     assert not intt_z["flag_width"].any()
-    mvtx_z = flags[(flags["detector"] == "MVTX") & (flags["coord"] == "z")]
-    assert mvtx_z["flag_width"].mean() > 0.9
+    # Width flags follow the toy model's width change: with the 20% cut
+    # (significance > 3) a chip widened by 25% or more is flagged, one
+    # widened by less than 15% is not.
+    chips = flags[flags["chip"] >= 0]
+    model = pd.Series([pcut_scales()[(detector, layer, chip)][1][coord]
+                       for detector, layer, chip, coord in zip(
+                           chips["detector"], chips["layer"], chips["chip"],
+                           chips["coord"])], index=chips.index)
+    assert chips.loc[model >= 1.25, "flag_width"].mean() > 0.95
+    assert not chips.loc[model < 1.15, "flag_width"].any()
     # INTT: the outer sensors (largest |z|) gain more tracks than the inner.
     intt = flags[flags["detector"] == "INTT"]
     outer = intt[intt["chip"].isin([0, 3])]["entries_rel"].median()

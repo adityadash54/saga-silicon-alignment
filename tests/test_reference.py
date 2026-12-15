@@ -35,8 +35,9 @@ def test_injections_match_generator():
     # Iter1: 15 mean/width flags (two low-statistics width rows no longer
     # pass the width significance) + 10 rows of the ladder missing from Iter1
     # (entries -100%) + 2 entries-noise rows. Iter2: 103 mean/width flags
-    # (the same two rows dropped) + 2 entries-noise rows + 1 width-noise row.
-    ("Iter1", 27, 19), ("Iter2", 106, 9)])
+    # (the same two rows dropped) + 2 entries-noise rows; the +11% width-noise
+    # row (MVTX L1 S7 C0 z) is below the 20% width cut.
+    ("Iter1", 27, 19), ("Iter2", 105, 9)])
 def test_reference_matches_injected_truth(reference_comparison, comparison,
                                           flagged, not_comparable):
     stem = f"Iter0_vs_{comparison}"

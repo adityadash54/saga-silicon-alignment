@@ -66,7 +66,7 @@ hours (depending on complexity) to ~10 minutes per reconstruction pass.
 - **Drift detection.** Relative to a reference reconstruction pass, a sensor is
   flagged when its mean shifts by more than 1.96 standard errors *and* by
   more than a physically meaningful minimum (MVTX 5 µm; INTT 20 µm in r-φ and
-  1 mm in z; vertex 10/20 µm), or when its width changes by more than 10%
+  1 mm in z; vertex 10/20 µm), or when its width changes by more than 20%
   with a significance above 3 (exact tests in
   [Fits and flagging criteria](#fits-and-flagging-criteria)).
   Widths and means can be compared between runs, software builds and
@@ -885,7 +885,7 @@ detector, layer, stave, chip and coordinate:
 
 | Test | Fires when |
 |---|---|
-| Width | \|(σ₂ − σ₁)/σ₁\| > 0.10 **and** its significance \|σ₂/σ₁ − 1\| / δ(σ₂/σ₁) > 3 |
+| Width | \|(σ₂ − σ₁)/σ₁\| > 0.20 **and** its significance \|σ₂/σ₁ − 1\| / δ(σ₂/σ₁) > 3 |
 | Mean | \|μ₂ − μ₁\| / √(δμ₁² + δμ₂²) > 1.96 **and** \|μ₂ − μ₁\| > minimum shift (MVTX 5 µm; INTT r-φ 20 µm, z 1 mm; VERTEX dca_xy 10 µm, dca_z 20 µm, the same for the pT, p and η bins) |
 | Entries | \|a₂/a₁ − 1\| > 0.05 **and** \|a₂ − a₁\| / √(N₁/t₁² + N₂/t₂²) > 3, with a = N/t: t = 1 for raw counts (default), or the detector or layer total of chip rows of that coordinate (`--entries-normalization detector\|layer`) |
 
@@ -914,16 +914,21 @@ changes these flags.
   the 5% threshold never decides): a loss of about 13–15% is flagged half
   the time and about 15–20% reliably.
 
-**Width test choice.** The significance requirement keeps unchanged chips
-from being flagged when their statistics are low: at most about 0.4% at any
-statistics down to 100 entries per chip, where the former default (20%, no
-significance) flagged about 5%. The sweep assumes ideal fit errors
-(δσ = σ/√(1.9 N)); the ROOT fits of the synthetic reference have width
-errors about 1.56 times larger for MVTX and INTT r-φ (the Gaussian is refitted
-within ±2σ), so a real chip with N entries behaves like a sweep chip with
-about N/2.4. At 800–1500 real entries per chip the 10% cut with significance
-> 3 then flags a broadening of about +21–29% 90% of the time, close to the
-former default, and about 0.1% of unchanged rows pass by chance.
+**Width test choice.** The significance requirement protects chips with few
+entries; the 20% cut protects chips with many. In the sweep
+(`python -m synthetic.scan_flag_sensitivity`, fit errors scaled to those of
+the ROOT fits of the synthetic reference, about 1.56× the ideal width error
+for MVTX and INTT r-φ), unchanged chips are flagged at most about 1% of the
+time at 15–40 entries per chip and 0.4% at 100–300, the same for a 10% and a
+20% cut, since the significance decides there. From about 800 entries per
+chip the significance no longer protects a 10% cut: it flagged 0.1–0.4% of
+unchanged chips (one to five rows of a 1410-row comparison), while the 20%
+cut flags none (0.015% at 800). The price is sensitivity: a broadening is
+flagged 90% of the time from about +21–25% at nominal statistics (3000 MVTX,
+6000 INTT entries per chip; +11–15% with a 10% cut) and +22–30% at 800–1500
+entries; below about 300 entries per chip the r-φ widths do not reach 90%
+within +40%. Without the significance requirement, a 20% cut flags 17% of
+unchanged chips at 100 entries per chip and 3% at 300.
 
 **Triage output check** (no AI): every flagged entry must appear in a
 finding, and every entry a finding cites must exist in the flags table;
@@ -1179,9 +1184,10 @@ has half of MVTX layer 2 shifted in z. The full list is in
 
 Expected result: Iter1 vs Iter0 flags 27 entries (19 not comparable): 15
 from the mean and width tests, the 10 rows of the missing ladder (entries
-−100%) and 2 entries-noise rows. Iter2 vs Iter0 flags 106 (9 not
-comparable): 103 from the mean and width tests, 2 entries-noise rows and 1
-width-noise row. Both truth checks print `PASS` (they list the noise rows
+−100%) and 2 entries-noise rows. Iter2 vs Iter0 flags 105 (9 not
+comparable): 103 from the mean and width tests and 2 entries-noise rows
+(the +11% width-noise row, MVTX L1 S7 C0 z, is below the 20% width cut).
+Both truth checks print `PASS` (they list the noise rows
 they accept: entries z or width significance between 3 and 5 on a row with
 no injected change),
 and step 6 prints `matches the reference` three times. The script exits

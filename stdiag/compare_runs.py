@@ -7,7 +7,7 @@ network libraries and sends nothing to any external service.
 
 Criteria (input 1 = reference, input 2 = comparison), evaluated separately for
 every (detector, layer, stave, chip, coord):
-  width : |(sigma2 - sigma1) / sigma1| > --sigma-rel-threshold      (default 0.10)
+  width : |(sigma2 - sigma1) / sigma1| > --sigma-rel-threshold      (default 0.20)
           AND its significance > --width-significance-threshold      (default 3)
   mean  : |mu2 - mu1| / sqrt(dmu1^2 + dmu2^2) > --z-threshold        (default 1.96)
           AND |mu2 - mu1| > minimum shift for (detector, coord)
@@ -564,9 +564,9 @@ def main() -> None:
     parser.add_argument("--out-dir", type=Path,
                         help="write every output here (default: a fresh "
                              "runs/<a>_vs_<b> per comparison)")
-    parser.add_argument("--sigma-rel-threshold", type=float, default=0.10,
+    parser.add_argument("--sigma-rel-threshold", type=float, default=0.20,
                         help="width test: minimum relative width change "
-                             "(default 0.10)")
+                             "(default 0.20)")
     parser.add_argument("--width-significance-threshold", type=float,
                         default=3.0,
                         help="width test: minimum significance of the width "

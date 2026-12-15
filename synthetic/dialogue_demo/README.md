@@ -119,7 +119,11 @@ core fit. Expected result after `compare_runs`:
   where the acceptance cuts in), INTT ×1.7–2.0 on the inner sensors and
   ×2.6–3.0 on the outer ones (largest |z|);
 - widths up: MVTX z about +19% and r-phi about +14% (median), INTT r-phi
-  about +20%, more on the outer sensors; INTT z unchanged (16 mm strips);
+  about +20%, more on the outer sensors; INTT z unchanged (16 mm strips).
+  With the 20% width cut (significance > 3), chips widened by 25% or more
+  are flagged and those below 15% are not: about 40% of MVTX z rows, half
+  of the INTT r-phi rows and almost no MVTX r-phi rows carry a width flag,
+  so the entries change is the main signature;
 - no mean shifts.
 
 The numbers are a model, not a measurement. To replace them with measured
