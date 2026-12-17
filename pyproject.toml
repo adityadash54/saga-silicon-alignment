@@ -23,11 +23,16 @@ stdiag-triage = "stdiag.triage_agent:main"
 stdiag-review = "stdiag.review:main"
 stdiag-fetch-docs = "stdiag.fetch_tracking_docs:main"
 stdiag-literature = "stdiag.literature:main"
+stdiag-literature-chat = "stdiag.literature_chat:main"
+stdiag-literature-web = "stdiag.literature_web:main"
 stdiag-export = "stdiag.export_report:main"
 stdiag-cross = "stdiag.cross_pairs:main"
 
 [tool.setuptools]
 packages = ["stdiag"]
+
+[tool.setuptools.package-data]
+stdiag = ["literature_web.html"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

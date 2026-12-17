@@ -217,7 +217,28 @@ stdiag-literature search "Lorentz drift" --mode bm25 -k 3
 stdiag-literature search "layers shifted together" --mode dense --max-per-doc 1
 stdiag-literature search "alignment of detector halves" --json
 python evals/retrieval/run_eval.py         # retrieval eval, all modes
+stdiag-literature-chat                     # interactive search, no language model
 ```
+
+`stdiag-literature-chat` (`stdiag/literature_chat.py`) is a front end for
+people: the same `LiteratureIndex.search`, with the index kept open between
+questions so the embedding matrix is loaded once. Each answer is a fixed
+structure (title, pages, rank in each ranking, file, key sentences, papers
+summary). The key sentences are extractive and deterministic: FTS5
+`highlight()` marks the query terms in the passage with the same porter
+tokenizer BM25 used, and the sentences with the most distinct terms are
+shown in passage order. A passage found only by the dense ranking contains
+no query term; its first sentences are shown and labelled. No text is
+generated, so every sentence can be found verbatim on the cited pages.
+`:save` writes the session to Markdown or JSON.
+
+`stdiag-literature-web` (`stdiag/literature_web.py` and
+`literature_web.html`) serves the same `ChatSession` as a page at
+`http://127.0.0.1:8765/`: `POST /api/ask` and `/api/more` return the JSON of
+`:save`, `GET /api/export` downloads the session. The server is
+single-threaded (one SQLite connection), binds to 127.0.0.1, rejects other
+`Host` headers (DNS rebinding) and non-JSON posts (cross-site requests), and
+the page inserts passage text as text, never as HTML.
 
 To see what the tracking expert would receive for a finding, without
 calling Claude:

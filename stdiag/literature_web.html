@@ -1,0 +1,295 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Literature search</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --panel: #ffffff; --text: #1d2330; --muted: #5d6677;
+    --line: #dde1e8; --accent: #2f5fb3; --mark: #ffe38a; --user: #e7eefb;
+    --warn-bg: #fff4e0; --warn: #8a5300;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #15181e; --panel: #1e222a; --text: #e3e6ec; --muted: #9aa3b2;
+      --line: #313743; --accent: #8db4ff; --mark: #6b5a12; --user: #243149;
+      --warn-bg: #3a2c10; --warn: #f0c070;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica,
+          Arial, sans-serif;
+    display: flex; flex-direction: column; height: 100vh;
+  }
+  header {
+    background: var(--panel); border-bottom: 1px solid var(--line);
+    padding: 10px 20px; display: flex; flex-wrap: wrap; gap: 8px 24px;
+    align-items: center;
+  }
+  header h1 { font-size: 17px; margin: 0; }
+  header .sub { color: var(--muted); font-size: 13px; }
+  header .spacer { flex: 1; }
+  .settings { display: flex; gap: 14px; align-items: center; font-size: 13px; }
+  .settings label { color: var(--muted); }
+  .settings select, .settings input {
+    margin-left: 4px; font: inherit; color: var(--text);
+    background: var(--bg); border: 1px solid var(--line); border-radius: 4px;
+    padding: 2px 4px;
+  }
+  .settings input { width: 3.5em; }
+  a.button, button {
+    font: inherit; font-size: 13px; color: var(--accent);
+    background: transparent; border: 1px solid var(--line); border-radius: 4px;
+    padding: 3px 10px; cursor: pointer; text-decoration: none;
+  }
+  a.button[aria-disabled="true"] { opacity: .45; pointer-events: none; }
+  button:disabled { opacity: .45; cursor: default; }
+  main { flex: 1; overflow-y: auto; padding: 16px 20px 24px; }
+  .column { max-width: 980px; margin: 0 auto; }
+  .intro { color: var(--muted); }
+  .intro details { margin-top: 6px; }
+  .intro ul { margin: 6px 0; padding-left: 20px; columns: 2; font-size: 13px; }
+  .question {
+    background: var(--user); border-radius: 8px; padding: 8px 12px;
+    margin: 18px 0 8px auto; width: fit-content; max-width: 80%;
+  }
+  .summary { color: var(--muted); font-size: 13px; margin: 4px 0 8px; }
+  .warning {
+    background: var(--warn-bg); color: var(--warn); border-radius: 6px;
+    padding: 6px 10px; margin: 6px 0; font-size: 13px;
+  }
+  .card {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+    padding: 10px 14px; margin: 8px 0;
+  }
+  .card .title { font-weight: 600; }
+  .card .num { color: var(--accent); margin-right: 6px; }
+  .card .meta { color: var(--muted); font-size: 13px; }
+  .card .file {
+    color: var(--muted); font: 12px ui-monospace, Menlo, monospace;
+    overflow-wrap: anywhere;
+  }
+  .card .label { font-size: 13px; color: var(--muted); margin-top: 6px; }
+  .card ul.key { margin: 4px 0 2px; padding-left: 20px; }
+  .card ul.key li { margin: 3px 0; }
+  .card details summary { cursor: pointer; color: var(--accent); font-size: 13px; }
+  .card details p { margin: 6px 0 0; font-size: 14px; }
+  mark { background: var(--mark); color: inherit; padding: 0 1px; border-radius: 2px; }
+  .papers { font-size: 13px; margin: 6px 0; }
+  .papers b { color: var(--muted); font-weight: 600; }
+  .error { color: #c0392b; margin: 8px 0; }
+  form {
+    background: var(--panel); border-top: 1px solid var(--line);
+    padding: 10px 20px;
+  }
+  form .column { display: flex; gap: 8px; }
+  form input {
+    flex: 1; font: inherit; color: var(--text); background: var(--bg);
+    border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px;
+  }
+  form button { font-size: 15px; padding: 6px 18px; }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>Literature search</h1>
+    <div class="sub" id="indexinfo">search only · no language model</div>
+  </div>
+  <div class="settings">
+    <label>ranking <select id="mode"></select></label>
+    <label>results <input id="k" type="number" min="1"></label>
+    <label>per paper <input id="perdoc" type="number" min="1"></label>
+  </div>
+  <div class="spacer"></div>
+  <a class="button" id="dlmd" href="/api/export?format=md" aria-disabled="true">Download .md</a>
+  <a class="button" id="dljson" href="/api/export?format=json" aria-disabled="true">Download .json</a>
+</header>
+<main id="main">
+  <div class="column" id="log">
+    <div class="intro" id="intro">
+      Ask a question in plain words. Every answer is a list of passages with
+      title, pages and file; the key sentences are copied from the passage
+      (query words highlighted), never generated.
+      <details><summary>Indexed papers</summary><ul id="papers"></ul></details>
+    </div>
+  </div>
+</main>
+<form id="ask">
+  <div class="column">
+    <input id="query" autocomplete="off" maxlength="2000"
+           placeholder="e.g. how is the twist weak mode constrained" autofocus>
+    <button id="send" type="submit">Ask</button>
+  </div>
+</form>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const log = $("log");
+let moreButton = null;
+
+function el(tag, attrs = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs)) {
+    if (key === "class") node.className = value; else node.setAttribute(key, value);
+  }
+  for (const child of children) {
+    node.append(child instanceof Node ? child : document.createTextNode(child));
+  }
+  return node;
+}
+
+// [[text, isTerm], ...] -> nodes with <mark> around the query terms.
+function marked(segments) {
+  const span = el("span");
+  for (const [text, isTerm] of segments) {
+    span.append(isTerm ? el("mark", {}, text) : document.createTextNode(text));
+  }
+  return span;
+}
+
+function ranks(hit) {
+  const parts = [];
+  if (hit.bm25_rank !== null) parts.push(`bm25 #${hit.bm25_rank}`);
+  if (hit.dense_rank !== null) parts.push(`dense #${hit.dense_rank}`);
+  return parts.join(", ");
+}
+
+function card(hit) {
+  const key = el("ul", {class: "key"});
+  for (const sentence of hit.key_sentences_marked) {
+    key.append(el("li", {}, "“", marked(sentence), "”"));
+  }
+  return el("div", {class: "card"},
+    el("div", {class: "title"}, el("span", {class: "num"}, `[${hit.number}]`), hit.title),
+    el("div", {class: "meta"},
+       `${hit.pages} · ${ranks(hit)} · score ${hit.score.toFixed(4)}`),
+    el("div", {class: "file"}, hit.file),
+    el("div", {class: "label"}, hit.keyword_match ? "Key sentences"
+       : "Key sentences (no query word in the text; found by meaning, first sentences shown)"),
+    key,
+    el("details", {}, el("summary", {}, "Full passage"),
+       el("p", {}, marked(hit.passage_marked))));
+}
+
+function papers(answer) {
+  if (!answer.papers.length) return null;
+  const line = el("div", {class: "papers"}, el("b", {}, "Papers: "));
+  answer.papers.forEach((paper, i) => {
+    if (i) line.append(" · ");
+    line.append(`${paper.title} (${paper.hits.join(", ")})`);
+  });
+  return line;
+}
+
+// Appends the answer; returns its first node (to scroll to).
+function showAnswer(answer, container) {
+  if (moreButton) moreButton.remove();
+  moreButton = null;
+  const start = container.childElementCount;
+  for (const warning of answer.warnings) {
+    container.append(el("div", {class: "warning"}, `Warning: ${warning}`));
+  }
+  if (!answer.hits.length) {
+    container.append(el("div", {class: "summary"},
+      answer.page > 1 ? "No more passages." : "No matching passages."));
+  }
+  for (const hit of answer.hits) container.append(card(hit));
+  const summary = papers(answer);
+  if (summary) container.append(summary);
+  if (answer.has_more) {
+    moreButton = el("button", {type: "button"}, "More results");
+    moreButton.addEventListener("click", more);
+    container.append(moreButton);
+  }
+  return container.children[start];
+}
+
+function settings() {
+  return {mode: $("mode").value, k: Number($("k").value),
+          max_per_document: Number($("perdoc").value)};
+}
+
+async function post(path, body) {
+  const reply = await fetch(path, {
+    method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify(body)});
+  const data = await reply.json();
+  if (!reply.ok) throw new Error(data.error || reply.statusText);
+  return data;
+}
+
+function busy(on) {
+  $("send").disabled = on;
+  if (moreButton) moreButton.disabled = on;
+  document.body.style.cursor = on ? "progress" : "";
+}
+
+function failed(container, error) {
+  container.append(el("div", {class: "error"}, `Error: ${error.message}`));
+}
+
+function scrollTo(node) { node.scrollIntoView({behavior: "smooth", block: "start"}); }
+
+async function ask(event) {
+  event.preventDefault();
+  const query = $("query").value.trim();
+  if (!query) return;
+  const block = el("div");
+  block.append(el("div", {class: "question"}, query));
+  log.append(block);
+  scrollTo(block);
+  busy(true);
+  try {
+    const answer = await post("/api/ask", {query, ...settings()});
+    const papersCount = answer.papers.length;
+    block.append(el("div", {class: "summary"},
+      `mode ${answer.mode} · ${answer.hits.length} hits from ${papersCount} paper${papersCount === 1 ? "" : "s"}`));
+    showAnswer(answer, block);
+    $("query").value = "";
+    for (const id of ["dlmd", "dljson"]) $(id).setAttribute("aria-disabled", "false");
+  } catch (error) { failed(block, error); }
+  busy(false);
+  $("query").focus();
+}
+
+async function more() {
+  const container = moreButton.parentNode;
+  busy(true);
+  try {
+    const answer = await post("/api/more", settings());
+    if (answer.done) { moreButton.remove(); moreButton = null; }
+    else {
+      const first = showAnswer(answer, container);
+      if (first) scrollTo(first);
+    }
+  } catch (error) { failed(container, error); }
+  busy(false);
+}
+
+async function init() {
+  try {
+    const reply = await fetch("/api/info");
+    const info = await reply.json();
+    const s = info.settings;
+    for (const mode of info.modes) $("mode").append(el("option", {value: mode}, mode));
+    $("mode").value = s.mode;
+    $("k").value = s.k; $("perdoc").value = s.max_per_document;
+    $("k").max = info.max_k; $("perdoc").max = info.max_k;
+    $("indexinfo").textContent =
+      `search only · no language model · ${s.papers} papers, ${s.passages} passages · embeddings: ${s.embed_model}`;
+    for (const paper of info.papers) {
+      $("papers").append(el("li", {}, `${paper.title} (${paper.pages} pages)`));
+    }
+    if (!s.passages) failed($("intro"), new Error("the index is empty; run `stdiag-literature index`"));
+  } catch (error) { failed($("intro"), error); }
+}
+
+$("ask").addEventListener("submit", ask);
+init();
+</script>
+</body>
+</html>

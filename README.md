@@ -313,6 +313,60 @@ the retrieval evaluation (`evals/README.md`), hybrid did best on plain
 questions and BM25 on long keyword-style queries such as the tracking
 expert's request.
 
+#### Chat with the literature index (no language model)
+
+`stdiag-literature-chat` asks the same index interactively. Nothing is
+generated: every answer is a structured list of passages, and the "key
+sentences" are copied verbatim from each passage (those containing the most
+query words, highlighted, with porter stemming so "modes" matches "mode").
+
+```bash
+stdiag-literature-chat                                   # interactive
+stdiag-literature-chat --mode bm25 -k 4                  # start settings
+stdiag-literature-chat --once "twist weak mode" --format markdown > answer.md
+```
+
+```
+lit> how is the twist weak mode constrained
+Query: how is the twist weak mode constrained    mode: hybrid · 6 hits from 4 papers
+────────────────────────────────────────────────────────────────
+[1] <paper title> · p. 18 · bm25 #1, dense #3 · score 0.0323
+    file: docs/TrackingLiterature/<file>.pdf
+    Key sentences:
+    › "… overcome the twist weak mode …"
+[2] …
+Papers: <paper title> (hits 1, 4) · <paper title> (hit 2) · …
+  :more for the next results · :show N for a full passage
+```
+
+| Command | Meaning |
+|---|---|
+| `:show N` | full passage N, query words highlighted |
+| `:more` | next results for the last question (numbering continues) |
+| `:k N`, `:perdoc N`, `:mode hybrid\|bm25\|dense` | results per page (6), passages per paper (2), ranking |
+| `:papers`, `:settings` | indexed papers; current settings and index |
+| `:save FILE.md` / `:save FILE.json` | every question and result of the session (refuses to overwrite) |
+| `:help`, `:quit` | also Ctrl-D |
+
+A passage found only by the embedding ranking contains none of the query
+words; its first sentences are shown and labelled "found by meaning".
+Without Ollama, hybrid falls back to BM25 with a warning, as in
+`stdiag-literature search`.
+
+The same chat runs as a local web page:
+
+```bash
+stdiag-literature-web                 # then open http://127.0.0.1:8765/
+stdiag-literature-web --port 8800     # if 8765 is taken
+```
+
+The page shows each answer as cards (title, pages, ranks, file, highlighted
+key sentences, a "Full passage" toggle), has the ranking, results and
+per-paper settings in the header, a "More results" button, and downloads the
+session as `.md` or `.json`. The server listens on `127.0.0.1` only, accepts
+requests addressed to this machine only, loads nothing from the internet and
+opens the index read-only. Ctrl-C in the terminal stops it.
+
 ## Input format
 
 The `macros/plot_fits_overlaid_stavechip.C` macro reads the ROOT files
